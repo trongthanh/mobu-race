@@ -1,6 +1,6 @@
 // Vietnamese Mid-Autumn paper lanterns: coloured panels, bamboo frames,
 // hanging threads and tassels. Pure geometry; safe to use in headless tests.
-import * as THREE from '../vendor/three.module.js';
+import * as THREE from 'three';
 
 export const LANTERN_SHAPES = Object.freeze([
   'star', 'bunny', 'rooster', 'fish', 'boat', 'pig',

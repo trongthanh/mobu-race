@@ -1,5 +1,10 @@
-import * as THREE from '../vendor/three.module.js';
+import * as THREE from 'three';
 import { createWorld } from './environment.js';
+import { createDirtWorld } from './world/dirt-world.js';
+import { mobuSkinGeometry } from './mobu-sculpt.js';
+import { createEngine, createGovernor, QUALITIES } from './engine/pipeline.js';
+import { localHour, dayUniforms } from './engine/daylight.js';
+import { lampField } from './engine/tsl.js';
 import { createMobu, createWatcher, makeNameSprite, disposeRig, MOBU_SPRITE_Y } from './mobu.js';
 import { createDuck } from './duck.js';
 import { createSurfaceTrail } from './surface.js';
@@ -80,30 +85,77 @@ panelResizeObserver.observe(el.camPanel);
 panelResizeObserver.observe(el.topbar);
 
 // ---------- Three.js setup ----------
-const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-// Style must be applied BEFORE setSize: setSize writes explicit style
-// width/height, and without them a fixed+inset canvas falls back to its
-// intrinsic (device-pixel) size, rendering oversized on HiDPI screens.
-renderer.domElement.style.cssText = 'position:fixed;inset:0;z-index:0;display:block;';
-renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFShadowMap;
-document.body.prepend(renderer.domElement);
+// WebGPU where the browser has it; the renderer falls back to WebGL 2 by itself.
+// The photoreal course needs WebGPU, so older browsers keep the stylised valley.
+el.joinBtn.disabled = true; // until everything it needs exists (a second or so)
+const engine = await createEngine();
+const { renderer } = engine;
+const photorealCourse = engine.isWebGPU && !isMoonRace;
+const governor = createGovernor(engine);
+
+// ---------- View preferences (this screen only; never synced) ----------
+const query = new URLSearchParams(location.search);
+function remembered(key, allowed, fallback) {
+  try { const v = localStorage.getItem(`mobu-race:${key}`); return allowed(v) ? v : fallback; } catch { return fallback; }
+}
+function remember(key, value) { try { localStorage.setItem(`mobu-race:${key}`, value); } catch { /* private mode */ } }
+const timeSelect = $('timeOfDay'), qualitySelect = $('quality');
+const isHour = (v) => v !== null && v !== '' && Number.isFinite(Number(v));
+let timeOfDay = isHour(query.get('time')) ? query.get('time')
+  : remembered('time', (v) => v === 'live' || isHour(v), 'live');
+if (![...timeSelect.options].some((o) => o.value === timeOfDay)) timeSelect.add(new Option(`🕒 ${timeOfDay}h`, timeOfDay));
+timeSelect.value = timeOfDay;
+const currentHour = () => (timeOfDay === 'live' ? localHour() : Number(timeOfDay));
+const startQuality = query.get('quality') in QUALITIES ? query.get('quality') : remembered('quality', (v) => v in QUALITIES, 'balanced');
+qualitySelect.value = startQuality;
+engine.setQuality(startQuality);
+engine.setSize(window.innerWidth, window.innerHeight);
+timeSelect.addEventListener('change', () => {
+  timeOfDay = timeSelect.value; remember('time', timeOfDay);
+  world.setHour?.(currentHour(), { force: true });
+});
+qualitySelect.addEventListener('change', () => {
+  remember('quality', qualitySelect.value);
+  engine.setQuality(qualitySelect.value); world.setDetail?.(engine.quality); governor.reset();
+});
+setInterval(() => { if (timeOfDay === 'live' && !document.hidden) world.setHour?.(currentHour()); }, 20000);
 
 // Track length follows the race time set by the host (rebuilt on race create).
 function scaleForTime(timeSec) {
   return Math.min(2.6, Math.max(0.6, 0.55 + timeSec / 60));
 }
-let world = createWorld({ trackScale: scaleForTime(30), raceType: 'mobu', edition });
+function buildWorld(timeSec, raceType) {
+  const trackScale = scaleForTime(timeSec);
+  const photoreal = photorealCourse && raceType === 'mobu';
+  let next;
+  if (photoreal && dirtWorld) {
+    next = dirtWorld; next.relayout(trackScale);
+    if (world !== next) next.setHour(currentHour(), { force: true });
+  } else if (photoreal) next = dirtWorld = createDirtWorld({ trackScale, renderer, hour: currentHour() });
+  else {
+    // The stylised worlds are always lit; make sure no lamplight leaks in.
+    lampField.on.value = 0; dayUniforms.night.value = 0;
+    next = createWorld({ trackScale, raceType, edition });
+  }
+  next.key = `${raceType}:${trackScale}`;
+  next.setDetail?.(engine.quality);
+  $('viewRow').classList.toggle('hidden', !photoreal);
+  return next;
+}
+let dirtWorld = null, world = null; // the dirt course lives as long as the page
+world = buildWorld(30, 'mobu');
 let scene = world.scene;
 
 function rebuildWorld(timeSec, raceType = state.setup.raceType) {
-  const oldScene = scene;
-  scene = null;
-  const next = createWorld({ trackScale: scaleForTime(timeSec), raceType, edition });
+  // Same course, same length: keep the scenery and its compiled shaders.
+  if (world.key === `${raceType}:${scaleForTime(timeSec)}`) { renderWatchers(); return; }
+  const oldScene = scene, oldWorld = world;
+  const next = buildWorld(timeSec, raceType);
+  if (next === oldWorld) { renderWatchers(); return; } // same course, new length
   world = next;
   scene = next.scene;
+  engine.setScene(scene, camera, { photoreal: Boolean(next.photoreal) });
+  governor.reset();
   // Racers/watchers were parented to the old scene — recreate them.
   for (const r of state.racers) scene.add(r.group);
   for (const [id, w] of state.watchers) {
@@ -112,8 +164,24 @@ function rebuildWorld(timeSec, raceType = state.setup.raceType) {
     state.watchers.delete(id);
   }
   renderWatchers();
+  if (oldWorld === dirtWorld) return; // kept, compiled, for the next dirt race
+  oldWorld.dispose?.();
   disposeRig(oldScene);
   oldScene.traverse((o) => { if (o.isLight && o.shadow) o.shadow.dispose(); });
+}
+
+/** Re-lay the paddock's course for the chosen duration while the host is still
+ *  in setup, so that creating the race has nothing left to build. */
+let courseTimer = 0;
+function prepareCourse() {
+  clearTimeout(courseTimer);
+  courseTimer = setTimeout(async () => {
+    const { timeSec, raceType } = state.setup;
+    if (raceType === 'mobu' && state.setup.names?.length >= SIMPLE_SHADOW_RACER_COUNT) mobuSkinGeometry(1); // the big-field sculpt
+    if (raceType !== 'mobu' || world !== dirtWorld || !dirtWorld) return;
+    const ready = await dirtWorld.prepare(scaleForTime(timeSec));
+    if (ready && state.raceState === 'idle' && !state.racers.length && world === dirtWorld && state.setup.timeSec === timeSec && state.setup.raceType === raceType) rebuildWorld(timeSec, raceType);
+  }, 200);
 }
 
 // Near plane 0.5 keeps depth precision good across the foggy valley (the
@@ -123,8 +191,17 @@ const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerH
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  engine.setSize(window.innerWidth, window.innerHeight);
 });
+engine.setScene(scene, camera, { photoreal: Boolean(world.photoreal) });
+
+// An understudy, drawn too small to see for the first few frames, so that his
+// sculpt and shaders are ready before the first race asks for a field of him.
+const understudy = createMobu();
+understudy.group.scale.setScalar(1e-4);
+understudy.group.traverse((o) => { o.frustumCulled = false; });
+scene.add(understudy.group);
+setTimeout(() => { understudy.group.visible = false; }, 1500);
 
 // ---------- Connection / game state ----------
 const state = {
@@ -197,7 +274,8 @@ function handle(msg) {
       state.raceState = msg.state === 'countdown' ? 'counting' : msg.state;
       state.setup = msg.setup;
       raceAudio.setPhase(state.raceState, state.setup.raceType);
-      rebuildWorld(state.setup.timeSec, state.setup.raceType);
+      if (state.raceState === 'idle' && state.setup.raceType === 'mobu' && world === dirtWorld) prepareCourse();
+      else rebuildWorld(state.setup.timeSec, state.setup.raceType);
       refreshSetupUI();
       refreshUserList();
       renderWatchers();
@@ -232,7 +310,7 @@ function handle(msg) {
       state.setup = msg.setup;
       if (raceTypeChanged && state.raceState === 'idle' && !state.racers.length) {
         rebuildWorld(state.setup.timeSec, state.setup.raceType);
-      }
+      } else if (state.raceState === 'idle') prepareCourse();
       refreshSetupUI();
       break;
     }
@@ -700,7 +778,7 @@ function renderWatchers() {
     if (state.watchers.has(u.id)) return;
     // The avatar's outfit is hashed from the visitor's id+name so every
     // client renders the identical crowd (never per-client Math.random()).
-    const w = createWatcher({ seed: costumeSeedFromText(u.id + '|' + u.name) });
+    const w = createWatcher({ seed: costumeSeedFromText(u.id + '|' + u.name), baked: true });
     // Ambient offline crowd members do not need floating labels. Avoiding
     // their canvas textures keeps a large crowd cheap while the host label
     // remains useful for the familiar single-player presentation.
@@ -732,6 +810,7 @@ function placeWatcher(w, index, total) {
   const z = t.outerZ + 1.5 + row * 2.4;
   w.group.position.set(x, 0, z);
   w.setHeading(Math.PI); // face the track (toward -Z)
+  w.setRealShadow?.(Boolean(world.photoreal));
 }
 
 // ---------- Race rendering ----------
@@ -796,10 +875,13 @@ function syncSimpleGroundShadow(racer) {
 function buildRaceScene(msg) {
   clearRaceScene();
   const raceType = msg.raceType ?? state.setup.raceType;
-  const useSimpleShadows = msg.racers.length >= SIMPLE_SHADOW_RACER_COUNT;
+  const largeField = msg.racers.length >= SIMPLE_SHADOW_RACER_COUNT;
   state.setup.raceType = raceType;
   state.setup.timeSec = msg.timeSec;
   rebuildWorld(msg.timeSec, raceType);
+  // The new rig casts one real shadow per part, so the photoreal course keeps
+  // true shadows for everyone; the stylised worlds keep the cheap ellipse.
+  const useSimpleShadows = largeField && !world.photoreal;
   camFocusInit = false;
   camFocusTargetId = null; // re-aim the camera at the new pack without gliding
   state.timeSec = msg.timeSec;
@@ -810,8 +892,7 @@ function buildRaceScene(msg) {
       ? r.costumeSeed >>> 0
       : costumeSeedFromText(r.id + '|' + r.name);
     const character = raceType === 'lake' ? createDuck({ seed })
-      : createMobu(isMoonRace ? { lanternSeed: seed } : {});
-    if (raceType !== 'lake') character.setCostume(costumeFromSeed(seed));
+      : createMobu({ lod: largeField ? 1 : 0, costume: costumeFromSeed(seed), ...(isMoonRace ? { lanternSeed: seed } : {}) });
     const { group, animate } = character;
     if (useSimpleShadows) {
       group.traverse((o) => {
@@ -834,7 +915,7 @@ function buildRaceScene(msg) {
       simpleShadow: useSimpleShadows ? makeSimpleGroundShadow(group, raceType) : null,
       sepLat: lateral, lateralVelocity: 0,
       phase: (seed >>> 0) / 4294967296 * Math.PI * 2,
-      trail: createSurfaceTrail(scene, raceType === 'lake', seed),
+      trail: world.createTrail?.(seed) ?? createSurfaceTrail(scene, raceType === 'lake', seed),
       coastMeters: 1, coastDur: 2.4, coastFrac: 0,
       progress: 0, finished: false, finishElapsed: null,
     });
@@ -1331,6 +1412,7 @@ function updateCamera(dt) {
 }
 
 // ---------- Main loop ----------
+let idleSkip = false;
 const timer = new THREE.Timer();
 timer.connect(document);
 timer.reset();
@@ -1349,12 +1431,14 @@ function tick(timestamp) {
   // World life: windmill blades, drifting mist and clouds
   const racing = (state.raceState === 'racing' || state.raceState === 'finished') && state.plan;
   const surfaceTime = racing ? (performance.now() - state.raceStartAt) / 1000 : now;
-  if (world.animate) world.animate(surfaceTime);
+  if (world.animate) world.animate(surfaceTime, camera);
 
   // Racers
   if ((state.raceState === 'racing' || state.raceState === 'finished') && state.plan) {
     const elapsed = surfaceTime;
     let leaderId = null, leaderP = -1;
+    // Where the pack is, so faces can react to how each racer is doing.
+    const pack = state.racers.reduce((sum, r) => sum + r.progress, 0) / Math.max(1, state.racers.length);
     for (const r of state.racers) {
       const p = Math.min(progressAt(state.plan[r.id], elapsed), 1);
       r.progress = p;
@@ -1388,6 +1472,11 @@ function tick(timestamp) {
       r.dispP = dispP;
       r.pace = pace;
       r.motion = { distance: (dispP + r.startFrac) * world.track.length, acceleration, phase: r.phase };
+      // Being overtaken for the lead is worth a gasp.
+      if (r.wasLeader && r.id !== state.leaderId && !r.finished) r.gaspAt = elapsed;
+      r.wasLeader = r.id === state.leaderId;
+      r.motion.surprise = r.gaspAt !== undefined ? Math.max(0, 1 - Math.abs(elapsed - r.gaspAt - 0.35) / 0.55) : 0;
+      r.motion.mood = r.id === state.leaderId ? 'lead' : p < pack - 0.02 ? 'behind' : 'chase';
       if (p < 1 && p > leaderP) { leaderP = p; leaderId = r.id; }
     }
     // Anti-overlap: nudge crowd-mates apart sideways, then let everyone
@@ -1465,7 +1554,7 @@ function tick(timestamp) {
   } else {
     // Paddock / on the line: spawned racers idle in place behind the start line.
     for (const r of state.racers) {
-      r.animate(now, 0);
+      r.animate(now, 0, { phase: r.phase, ready: state.raceState === 'counting' });
       syncSimpleGroundShadow(r);
     }
     el.timer.textContent = `${state.timeSec.toFixed(2)}s`;
@@ -1473,10 +1562,16 @@ function tick(timestamp) {
 
   raceAudio.update(state.racers);
   updateCamera(dt);
-  renderer.render(scene, camera);
+  // Waiting in the paddock is not worth a hot laptop: draw every other frame
+  // until something is actually happening.
+  idleSkip = state.raceState === 'idle' && !dragging && dt < 0.025 && !idleSkip;
+  if (idleSkip) return;
+  engine.render();
+  if (world.photoreal && state.raceState !== 'idle') governor.update(dt);
 }
 
 // If the page loads when a race is already running (late joiner), welcome.state
 // tells us; the next race_start/reset will resync. Mark ready and go.
 refreshSetupUI();
+el.joinBtn.disabled = false;
 tick();

@@ -2,16 +2,18 @@
 // Ported from ref/MOBU.md: every number below is in canonical rig units with
 // feet at y = 0 and the whole character 3.75 units to the tuft tips. The
 // builder in mobu.js scales the assembled rig as ONE unit; never rescale parts.
-import * as THREE from '../vendor/three.module.js';
+import * as THREE from 'three';
 
 // ---------------------------------------------------------------- palette
 export const MOBU_PALETTE = {
   ink: 0x231f20,       // eyes, tufts — never #000000
   bodyLight: 0xffc24a, // declared for completeness; the key light does this
-  bodyBase: 0xffbb08,  // the whole body, head, arms and legs
+  bodyBase: 0xffb400,  // the whole body, head, arms and legs
   bodyShade: 0xe08a00,
-  lips: 0xff7908,      // one orange vinyl surface; lighting shapes the lower lip
-  lipsShade: 0xc13d05, // warm occlusion tint inside the smile crease
+  lips: 0xff6200,      // one orange vinyl surface; lighting shapes the lower lip
+  lipsShade: 0xa82a06, // warm occlusion tint inside the smile crease
+  mouth: 0x5a120c,     // inside the mouth: warm oxblood, not black
+  tongue: 0xf0687a,
   white: 0xffffff,
 };
 
@@ -54,11 +56,16 @@ export const CHEST_R = 1.0;
 export const LEG_LEN = 0.44;
 export const LEG_X = 0.5;
 export const LEG_R = 0.38;
-export const SHOULDER_Y = 1.86;
+// Measured off ref/mobu.jpg: thick flippers leave the ribs level, then the
+// forearm curls up. The skeleton is upper arm → forearm; the curl is sculpted.
+export const SHOULDER_Y = 1.68;
 export const SHOULDER_X = 0.76;
-export const ARM_LEN = 0.52;
-export const ARM_R = 0.31;
-export const ARM_OUT_ROT = 1.25; // rad from straight down: arms rest out, ~18° below horizontal
+export const ARM_UPPER = 0.34;
+export const ARM_FORE = 0.25;
+export const ARM_CURL = 0.72;    // rad the forearm bends up in the bind pose
+export const ARM_LEN = 0.52;     // sleeve reference length along the upper arm
+export const ARM_R = 0.285;
+export const ARM_OUT_ROT = 1.60; // rad from straight down: arms rest out, level
 
 // ---------------------------------------------------------------- the grin
 // Section half-heights = DY + R; both halves round into END_R at the cheeks.
@@ -80,8 +87,8 @@ export const LIP_FLOOR = LIP_Y - LIP_LOW_DY - LIP_LOW_R; // centre lip's lowest 
 export const LIP_CEIL = LIP_Y + LIP_CURL + LIP_END_R;    // 2.97 — highest, at the CORNERS
 
 // ---------------------------------------------------------------- face
-export const EYE_Y = 2.85;
-export const EYE_X = 0.22;
+export const EYE_Y = 2.84;
+export const EYE_X = 0.215;
 export const EYE_Z = 0.77;
 export const TUFT_Y = 3.32;     // tuft pivot (the crown) — sway rotates HERE
 export const TUFT_LEAN = -0.42; // rad about X: they lean BACK, not sideways

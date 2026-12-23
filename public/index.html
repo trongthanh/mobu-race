@@ -27,6 +27,15 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Reddit+Sans:wght@400;500;700;800;900&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/css/style.css" />
+  <!-- One Three.js instance for everything: WebGPU renderer, TSL shaders, add-ons. -->
+  <script type="importmap">
+  { "imports": {
+    "three": "/vendor/three.webgpu.js",
+    "three/webgpu": "/vendor/three.webgpu.js",
+    "three/tsl": "/vendor/three.tsl.js",
+    "three/addons/": "/vendor/addons/"
+  } }
+  </script>
 </head>
 <body>
   <div id="ui">
@@ -138,6 +147,25 @@
           <button id="cam-front"  class="cam-btn" data-cam="front">Front</button>
           <button id="cam-high"   class="cam-btn" data-cam="high">High</button>
           <button id="cam-orbit"  class="cam-btn active" data-cam="orbit">Orbit</button>
+        </div>
+        <div id="viewRow" class="view-row hidden">
+          <label>Time of day
+            <select id="timeOfDay">
+              <option value="live">🕒 Live</option>
+              <option value="7.2">🌅 Sunrise</option>
+              <option value="10">☀️ Morning</option>
+              <option value="16.2">🌇 Golden hour</option>
+              <option value="17.6">🌆 Dusk</option>
+              <option value="21">🌙 Night</option>
+            </select>
+          </label>
+          <label>Graphics
+            <select id="quality">
+              <option value="speed">⚡ 120 fps</option>
+              <option value="balanced">✨ Balanced</option>
+              <option value="cinematic">🎬 Ray-traced</option>
+            </select>
+          </label>
         </div>
         <p class="hint">Drag = rotate · Wheel = zoom — works in every camera</p>
       </div>

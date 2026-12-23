@@ -1,7 +1,7 @@
 // Geometry and edition-scope checks; no browser or rendering required.
 // Run: node tests/scenery-check.mjs
 import assert from 'node:assert/strict';
-import * as THREE from '../public/vendor/three.module.js';
+import * as THREE from 'three';
 import { createGoat, createCoconutPalm, trackFacingYaw } from '../public/js/countryside.js';
 import { createWorld } from '../public/js/environment.js';
 import { disposeRig } from '../public/js/mobu.js';

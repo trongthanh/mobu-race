@@ -1,9 +1,10 @@
-import * as THREE from '../vendor/three.module.js';
-import { createMobu } from './mobu.js';
+import * as THREE from 'three/webgpu';
+import { createMobu, EXPRESSIONS } from './mobu.js';
 import { costumeFromSeed } from './costumes.js';
 
 const viewport = document.querySelector('#viewport');
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+const renderer = new THREE.WebGPURenderer({ antialias: true });
+await renderer.init();
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -38,6 +39,9 @@ scene.add(mobu.group);
 const pose = document.querySelector('#pose');
 const smile = document.querySelector('#smile');
 const yaw = document.querySelector('#yaw');
+const face = document.querySelector('#face');
+for (const name of Object.keys(EXPRESSIONS)) face.add(new Option(name[0].toUpperCase() + name.slice(1), name));
+face.addEventListener('change', () => mobu.setExpression(face.value || null));
 smile.addEventListener('input', () => {
   mobu.setSmile(Number(smile.value));
   document.querySelector('#smile-value').value = `${Math.round(Number(smile.value) * 100)}%`;
@@ -56,6 +60,6 @@ new ResizeObserver(() => {
 renderer.setAnimationLoop((ms) => {
   mobu.setHeading(Number(yaw.value) * Math.PI / 180);
   mobu.setCelebrating(pose.value === 'celebrate');
-  mobu.animate(pose.value === 'rest' ? 0 : ms / 1000, pose.value === 'run' ? 1 : 0);
+  mobu.animate(pose.value === 'rest' ? 1 : ms / 1000, pose.value === 'run' ? 1 : 0, { ready: pose.value === 'ready' });
   renderer.render(scene, camera);
 });

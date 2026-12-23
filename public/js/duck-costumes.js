@@ -1,4 +1,4 @@
-import * as THREE from '../vendor/three.module.js';
+import * as THREE from 'three';
 
 export const DUCK_OUTFITS = ['sailor', 'pirate', 'raincoat', 'chef', 'wizard', 'bee', 'lifeguard', 'royal'];
 const PALETTES = [0xe85b58, 0x579ed9, 0x72cbb1, 0xb08ae0, 0xf69ac0, 0xffc64e];

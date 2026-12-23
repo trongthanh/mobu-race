@@ -1,5 +1,5 @@
 // Buoyant duck rig: body and clothes move together, feet paddle under water.
-import * as THREE from '../vendor/three.module.js';
+import * as THREE from 'three';
 import { dressDuck } from './duck-costumes.js';
 import { waterAt } from './surface.js';
 

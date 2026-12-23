@@ -1,6 +1,6 @@
 // Shared surface sampling: water geometry, buoyancy and wake heights use the
 // same waves and clock. Cosmetic motion never changes authoritative progress.
-import * as THREE from '../vendor/three.module.js';
+import * as THREE from 'three';
 
 export function waterAt(x, z, t) {
   const a = x * 0.62 + z * 0.28 - t * 1.65;

@@ -1,7 +1,8 @@
 // Soft, chibi spectators. Appearance and gesture timing are seeded; no assets,
 // canvas textures or per-frame allocations. Feet stay planted while the upper
 // body breathes, looks around and cheers through articulated elbows.
-import * as THREE from '../vendor/three.module.js';
+import * as THREE from 'three';
+import { bakeRigid } from './engine/bake.js';
 
 const SKIN = [0xffdab9, 0xeebc93, 0xd79a6e, 0xb97b55, 0x86543e];
 const HAIR = [0x392b2a, 0x664232, 0xc78a45, 0x934c38, 0xbbb5ac, 0x35465d];
@@ -41,7 +42,8 @@ export function visitorStyleFromSeed(seed) {
   };
 }
 
-export function createWatcher({ seed = 1 } = {}) {
+/** `baked` collapses ~50 small meshes into one skinned draw for the grandstand. */
+export function createWatcher({ seed = 1, baked = false } = {}) {
   const style = visitorStyleFromSeed(seed);
   const group = new THREE.Group();
   group.name = 'visitor';
@@ -229,6 +231,14 @@ export function createWatcher({ seed = 1 } = {}) {
   fakeShadow.receiveShadow = false;
   group.add(fakeShadow);
 
+  const body = baked ? bakeRigid(group, [upper, head, ...arms, ...elbows, ...eyes], { keep: (o) => o === fakeShadow }) : null;
+  if (body) body.castShadow = body.receiveShadow = false;
+  /** Baked spectators are cheap enough for true shadows on the photoreal course. */
+  function setRealShadow(on) {
+    if (!body) return;
+    body.castShadow = body.receiveShadow = on; fakeShadow.visible = !on;
+  }
+
   let heading = 0;
   function animate(t, excite = 0) {
     const e = THREE.MathUtils.clamp(excite, 0, 1), phase = style.phase;
@@ -256,5 +266,5 @@ export function createWatcher({ seed = 1 } = {}) {
     for (const eye of eyes) eye.scale.y = blink;
   }
   animate(0, 0);
-  return { group, animate, setHeading: h => { heading = h; }, rig: { upper, head, arms, elbows, eyes, shoes } };
+  return { group, animate, setRealShadow, setHeading: h => { heading = h; }, rig: { upper, head, arms, elbows, eyes, shoes } };
 }

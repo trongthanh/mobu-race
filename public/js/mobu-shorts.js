@@ -1,6 +1,6 @@
 // Boxing trunks: two shaped leg tubes sharing a front/crotch/back seam,
 // not a single skirt-like shell. The elastic waistband is added by costumes.js.
-import * as THREE from '../vendor/three.module.js';
+import * as THREE from 'three';
 import { radiusAt } from './rig.js';
 
 const WAIST = 1.25, CROTCH = 0.64, HEM = 0.37;

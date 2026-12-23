@@ -1,5 +1,30 @@
 # Mobu — reference mesh and animation
 
+## 0. Current rig (supersedes the construction details below)
+
+The photograph, proportions, palette intent and personality rules in this document still
+hold. The *construction* in §4–§7 and §9 describes the previous rig, assembled from separate
+parts, and is kept for its measurements. What ships now:
+
+- **Body** (`mobu-sculpt.js`): torso, head, arms and feet are one signed distance field,
+  meshed once and skinned to bones: no seams at shoulders, hips or neck. Two levels of
+  detail (about 10,000 / 2,600 vertices; the light one is used from 20 racers). Skin morphs:
+  `brow`, `cheek`, `puff`, `jaw`.
+- **Mouth** (`mobu-mouth.js`): closed lips plus a tongue, 8 relative morphs: `smile`, `open`,
+  `pucker`, `frown`, `smirkL`, `smirkR`, `grit`, `puff`. Bind width 2.33, 1.34 × the head.
+  Lips are still soft, never a bill.
+- **Eyes**: one mesh with `happy`, `wide`, `squint`, `blinkL`, `blinkR`.
+- **Expressions** (`EXPRESSIONS` in `mobu.js`): calm, grin, delighted, laugh, determined,
+  strain, pant, worried, shocked, smirk, whistle, puffed, sad. `setExpression(name | map |
+  null)`; `null` returns control to the race mood (`animate(…, { mood, ready, surprise })`).
+- **Clothes** are built on the pivots as before, then batched into one skinned mesh
+  (`rig.outfit`). A racer is 4 draw calls.
+- Arms: shoulder y 1.68, upper 0.34, fore 0.25, radius 0.285, with an elbow. Lips #FF6200,
+  body #FFB400.
+- §10's exact mouth ratio, `LIP_SCALE` and separator checks are replaced by those in
+  `tests/mobu-check.mjs`: closed surfaces, complete weights, visible and bounded morphs,
+  distinct expressions, soles never below the dirt.
+
 ## 1. Source of truth
 
 **`ref/mobu.jpg` is the shape and colour reference in this repository.** It shows a
@@ -23,9 +48,13 @@ exact depth remain procedural interpretations; check them in the model studio.
 - `public/js/mobu.js`: body, limbs, face, rig hierarchy, poses and disposal.
 - `public/js/costumes.js`: body-following wardrobe and signature tick shorts.
 - `public/js/mobu-shorts.js`: two-leg boxing-trunks loft and fitted patch projection.
-- `public/mobu-lab.html`: model studio; front / 40° / side / back, smile slider,
-  idle / run / celebration, signature or seeded outfit.
+- `public/js/lanterns.js`: `/moon` edition paper lanterns; `createCarriedLantern(seed)`
+  is the only prop a Mobu holds (§8a).
+- `public/mobu-lab.html` + `public/js/mobu-lab.js`: model studio; front / 40° / side /
+  back, turntable, smile slider, still / idle / run / celebration, signature, plain,
+  long-pants, skirt or seeded (seed 423) outfit.
 - `tests/mobu-check.mjs`: headless geometry, expression, grounding and wardrobe checks.
+- `tests/moon-check.mjs`: carried-lantern attachment, poses, ground clearance, disposal.
 
 Run `pnpm start`, then open **http://localhost:3000/mobu-lab.html**. Also inspect an
 actual Countryside Mobu Dash race: studio lighting cannot substitute for game lighting.
@@ -36,6 +65,7 @@ actual Countryside Mobu Dash race: studio lighting cannot substitute for game li
 - Canonical height is approximately **3.75**, including tufts.
 - `MOBU_SCALE = 0.5` scales the assembled inner rig as one unit.
 - The outer group owns heading, world-space motion, and the dirt offset **0.05**.
+  Name sprites hang at `MOBU_SPRITE_Y = 2.1` in that unscaled outer frame.
 - Arms/legs L are at −X; R are at +X.
 - Use he/him.
 
@@ -71,9 +101,9 @@ old egg skin would show through the new shorts' real crotch/leg gap.
 ### Construction
 
 `createMouthGeometry()` builds one connected indexed surface, closed at both ends.
-The completed sculpt is uniformly scaled to **0.91** around its face-attachment
-anchor `(0, LIP_Y, 0.78)`. This matches the pre-rendered Mobu's proportions while
-preserving rear overlap with the head. Across the unscaled construction sweep,
+The completed sculpt is uniformly scaled by `LIP_SCALE = 0.88` (in `rig.js`) around
+its face-attachment anchor `(0, LIP_Y, 0.78)`. This matches the pre-rendered Mobu's
+proportions while preserving rear overlap with the head. Across the unscaled construction sweep,
 `u ∈ [−1, 1]`:
 
 ```js
@@ -99,15 +129,20 @@ This slight optical lift compensates for the frontal projection so the lobes
 *look* equally substantial. Crucially, it does not deform the outer envelope:
 each elliptical cross-section is only reparameterised so a vertex row lands on
 the separator; the sides, back, and silhouette remain unchanged.
-- Construction front depth: **0.30** at the centre (**0.273** after scaling).
-- Sweep centre Y: **2.21**; construction crease Y: **2.245**, final **2.242**.
-- Separator's construction rise is **0.58** centre-to-cheek (**0.528** final)
+- Construction front depth: **0.30** at the centre (**0.264** after scaling).
+- Sweep centre Y: **2.21**; construction crease Y: **2.245**, final **2.241**.
+- Separator's construction rise is **0.58** centre-to-cheek (**0.510** final)
   before its groove fades.
 - `LIP_R = 1.10 × HEAD_R`, sweep reference `LIP_THETA = 1.15`; the final
-  visible width is about **1.26 ×** the rendered head after `LIP_SCALE = 0.91`.
+  visible width is **2.12**, about **1.22 ×** the rendered head (1.74) after
+  `LIP_SCALE = 0.88`. The mouth spans y ≈ 1.87–3.06 and reaches z ≈ 1.23,
+  well past the head's front (0.87).
 - Both section halves become a construction circle of radius **0.40** (final
-  radius **0.364**) at the cheeks. Fullness increases with `u²` rather than
+  radius **0.352**) at the cheeks. Fullness increases with `u²` rather than
   swelling in the middle.
+- `rig.js` still exports the old two-tube constants (`LIP_UP_DY/R`,
+  `LIP_LOW_DY/R`, `LIP_FUSE`, `LIP_FLOOR`, `LIP_CEIL`). The mouth only uses their
+  0.38 half-height sum; necklines in `costumes.js` still tuck against them.
 - Each end closes with a hemisphere tangent to that single circular section.
 
 A narrow Gaussian depression in the **front only** makes the actual smile groove.
@@ -125,16 +160,24 @@ or angular transitions into the rounded end caps.
 ### Smile deformation
 
 A second sculpt with identical topology is stored as a GPU **position and normal
-morph target** named `smile`. It broadens the smile a little, raises the corners,
-and adds the same slight fullness to both lips. No geometry is rebuilt per frame.
+morph target** named `smile`. At full influence it widens the sweep by 2.5%,
+raises the corners (`LIP_CURL` 0.45 → 0.57, which also lifts the separator), and
+adds 0.012 fullness to both lips. No geometry is rebuilt per frame.
 
 ```js
-const mobu = createMobu();
+const mobu = createMobu();            // or createMobu({ lanternSeed }) on /moon
+mobu.setCostume(costumeFromSeed(seed));
+mobu.setHeading(radians);
 mobu.setSmile(0);   // the reference's relaxed, already-smiling mouth
 mobu.setSmile(1);   // a bigger, delighted smile
 mobu.setCelebrating(true);
-mobu.animate(timeSeconds, speed);
+mobu.animate(timeSeconds, speed, { distance, phase, acceleration, turn });
 ```
+
+`speed` is normalised 0…1. The optional `motion` object drives the run: `distance`
+sets gait phase (falls back to `t × 1.8`), `phase` offsets it per racer,
+`acceleration` adds a clamped forward/back lean (−0.045…0.07 rad) and `turn` rolls
+the torso into corners.
 
 `setSmile` clamps to 0…1 and rejects non-finite input. A stopped celebrating racer
 automatically uses the delighted smile. Running still takes precedence until the
@@ -146,23 +189,34 @@ The lips remain a **sibling** of the head, so head bounds do not include the mou
 
 ## 6. Face and limbs
 
-- Two tiny smooth ink dots centred at x ±0.22, y 2.85. Their pair has its own pivot,
-  so blinking squashes them in place rather than moving them down the face.
-- Delighted expressions use curved happy-eye arches. Other expressions retain dot
-  eyes and an occasional short blink.
+- Two tiny smooth ink dots centred at x ±0.22, y 2.85, z 0.805 (ellipsoid radii
+  0.061 × 0.067 × 0.045). Their pair has its own pivot, so blinking squashes them in
+  place rather than moving them down the face. A 0.18 s blink repeats every 4.6 s;
+  eye height also narrows by up to 30% as the expression rises.
+- Delighted expressions (≥ 0.75) swap in curved happy-eye arches (tube radius
+  0.019). Other expressions retain dot eyes.
 - Three rounded ink lozenges pivot at y 3.32, lean back about X (−0.42 rad), and
-  splay slightly outward. No cylinder/cap seams or pointed horn tips.
+  splay the outer pair ±0.3 rad. Centre tuft is 0.30 tall, outer ones 0.24.
+  No cylinder/cap seams or pointed horn tips.
 - Arms are single smooth capsules, radius **0.31**, segment length **0.52**, pivots
   at (±0.76, 1.86, 0). Rest rotation ±1.25 rad keeps them outward/slightly down.
 - Bare `handL`/`handR` pivots at the tips support future props.
-- Legs pivot at (±0.50, 0.44, 0). Rounded lathed feet have radius **0.38** and a
-  flat sole at canonical y=0. There is no overlapping shaft/ball ridge.
+- Legs pivot at (±0.50, 0.44, 0). Rounded lathed feet have radius **0.38** (depth
+  ×1.1, nudged 0.035 forward) and a flat sole at canonical y=0. There is no
+  overlapping shaft/ball ridge.
 - **No tail.**
 
 The reference holds his arms slightly up; that is a pose, not a permanent rest
-angle. Celebration raises both arms in a wide V, waves them out of phase, sways the
-body and tufts, and adds gentle victory hops. Idle/run remain grounded and reset
-all transient pose offsets.
+angle. Celebration raises both arms in a wide V (±3π/4 with out-of-phase ±0.3
+waves), leans back 0.08 rad, sways body and tufts, and hops up to 0.26 through the
+outer group. Idle breathes (±0.025 bob) with a grin dip every 3 s.
+
+The run is a stance/recovery gait, not a hip swing: each foot spends 60% of its
+cycle planted, sliding back by the exact stride the outer group travels, then
+lifts up to 0.24 on an eased recovery. Legs never rotate (rotating about the hip
+drove soles below ground). The torso bobs 0.025–0.095, arms swing ±0.55 rad
+about X, and the lips bounce by translation only. Every pose resets transient
+offsets first.
 
 ## 7. Hierarchy
 
@@ -177,8 +231,13 @@ outer group                 heading, world hop, ground offset
       ├─ tufts              pivot at the crown
       ├─ armL, armR
       │  └─ handL / handR
+      │     └─ lantern-carrier  handR only, /moon land racers only
       └─ attach.{hips,waist,chest,neck,back,head,face}
 ```
+
+Costume pivots in use: `pants → attach.hips`, `top → attach.chest` (sleeves on the
+arms), `head → attach.head`, `face → attach.face`. `waist`, `neck` and `back` are
+reserved.
 
 Garment pivots are at the rig origin under `upper`. Sleeves parent to the arms.
 Clothes therefore follow their wearer instead of staying stationary during poses.
@@ -209,11 +268,43 @@ come inside the egg profile. Outer surfaces still stay inside the hip envelope.
 Necklines tuck behind the lower lip; hats stay above the eyes;
 crown-covering hats hide the tufts and suppress incompatible glasses.
 
-Race outfits are server-seeded and deterministic across clients. Lower wear is
-approximately **96% trousers/shorts and 4% skirts**. Both coordinated looks and
-mix-and-match picks are weighted; only the rare mushroom look keeps a skirt by
-default. This changes seed-to-outfit selection but not seed generation, server
-state or the race plan.
+The wardrobe has **27 items** across four slots, each spec `[itemId, paletteIndex]`
+into 12 `CLOTH_COLORS` (index 0 is the signature #FFB008):
+
+| Slot | Items |
+|---|---|
+| pants (4) | classic boxing shorts, plain shorts, long pants, skirt |
+| top (10) | none, shirt, tee, tank, coat, striped, overalls, varsity, jersey, chef |
+| head (9) | none, cap\*, beanie\*, bow, headband, brimmed\*, chef\*, crown\*, mushroom\* |
+| face (4) | none, glasses, freckles, blush |
+
+\* hides the tufts; glasses are skipped under these hats.
+
+Race outfits are server-seeded and deterministic across clients
+(`costumeFromSeed` → mulberry32 → `randomCostume`; missing seeds fall back to
+`costumeSeedFromText(id|name)`). 85% of outfits use one of nine coordinated
+`COSTUME_LOOKS`; the rest mix and match per slot. Lower wear is approximately
+**96% trousers/shorts and 4% skirts** (currently 95.8 / 4.2 over 5,000 seeds):
+the skirt/mushroom look carries weight 0.3 against 1 for the others, and the
+mix-and-match pants pick is 1 skirt in 12. Changing these weights changes
+seed-to-outfit selection but not seed generation, server state or the race plan.
+
+### 8a. Moon edition lantern carry
+
+On `/moon`, land racers are built with `createMobu({ lanternSeed })`, reusing
+their costume seed; ducks and all other routes never get one. The seed picks one
+of 11 lantern shapes and 6 paper colours (`lanternSpecFromSeed`).
+
+- `createCarriedLantern(seed)` returns a bamboo pole and hanger. The lantern is
+  scaled 0.74 and swings ±0.12 rad about Z. Its group is named `lantern-carrier`
+  and parented to `handR`, never a wardrobe slot, so `setCostume` preserves it.
+- While carrying, `armR` overrides its pose to `(−0.28, 0, ARM_OUT_ROT + 0.12)`,
+  or `z = 1.1` when cheering. The carrier counter-rotates by the inverse arm
+  quaternion so the handle stays upright.
+- The lantern must clear the ground (> 0.1) in every pose. It adds no lights:
+  the glow is emissive paper and the edition keeps a fixed five-light budget.
+  `disposeRig` releases its per-racer materials.
+- A carrying Mobu is about **45 meshes / 17,034 vertices / 24,612 triangles**.
 
 ## 9. Reconstruction procedure
 
@@ -259,7 +350,8 @@ proportion or attachment errors.
    quads. The result is one component: **2,162 vertices / 4,320 triangles**.
 6. Build the neutral and delighted geometries through the same function. Store the
    delighted positions and normals as morph target `smile`, then dispose its shell.
-7. Uniformly shrink all resulting positions by 0.91 around `(0, 2.21, 0.78)`.
+7. Uniformly shrink all resulting positions by `LIP_SCALE = 0.88` around
+   `(0, 2.21, 0.78)`.
    Do not scale the runtime lips mesh: its absolute-height vertices would move.
 
 ### Step 4 — Add face, tufts and limbs
@@ -290,17 +382,21 @@ proportion or attachment errors.
 
 1. `setSmile(v)` clamps finite values to 0…1 and directly drives morph influence 0.
 2. Blink by scaling the eye-pair pivot; never translate individual eyes.
-3. Run phase comes from distance, not wall time. Lift only the recovery foot and
-   bob `upper`, keeping the stance sole at ground.
+3. Run phase comes from `motion.distance × 5`, not wall time. Plant each foot for
+   60% of the cycle, sliding it back by `(2π/5) × 0.6 / MOBU_SCALE`, then lift only
+   the recovery foot (sin arc, 0.24 × speed) and bob `upper`. The stance sole stays
+   at ground.
 4. Celebration activates only below speed 0.02: switch to happy eyes, drive smile
    0.9–1.0, raise arms, sway tufts/torso and hop through the outer group.
 5. Reset every transient translation/rotation before choosing a pose branch so
    changing state cannot preserve an old foot offset or expression.
+6. If a lantern is carried, apply the §8a arm override after the pose branch and
+   counter-rotate the carrier.
 
 ### Step 7 — Validate visually and structurally
 
 The default signature character is currently about **22 meshes, 14,044 vertices and
-22,144 triangles** before the world scale. Treat these as diagnostics, not API
+22,144 triangles** before the world scale (canonical bounds y 0.000–3.743). Treat these as diagnostics, not API
 contracts. Inspect front, 40°, side and back views at smile 0 and 1. The reference
 front view is authoritative for silhouette and colour; unseen angles should remain
 smooth, attached and plausible.
@@ -310,8 +406,8 @@ smooth, attached and plausible.
 Run **`node tests/mobu-check.mjs`** after changing rig, mouth, animation or wardrobe.
 Checks include:
 
-- Mouth/head width ratio **1.25–1.34** (currently ~1.26), forward protrusion,
-  and torso wider than head.
+- Mouth/head width ratio **1.20–1.30** (currently 1.22), `LIP_SCALE` within
+  0.86–0.90, forward protrusion, and torso wider than head.
 - Lips are head's sibling; canonical height ~3.75 and feet grounded.
 - Every mouth edge has two oppositely wound incident faces; the whole mouth is one
   connected component. Sculpted crease has measurable but shallow depth.
@@ -319,7 +415,13 @@ Checks include:
 - Smile input clamping, celebration expression, run precedence, and clean reset.
 - Finite transforms across idle/run/celebration; real foot bounds stay above dirt.
 - All wardrobe items build and hug body/limbs; boxing hems have a real gap.
-- Seed-based outfits are repeatable; 5,000 sampled seeds keep skirts rare.
+- Seed-based outfits are repeatable; 5,000 sampled seeds keep skirts within
+  1.5–6.5%.
+
+Run **`node tests/moon-check.mjs`** after touching the carry pose or `lanterns.js`.
+It checks that only Moon land racers carry a lantern, that it stays on `handR`
+through costume changes, clears the ground and stays upright in every pose, and
+that it adds no lights.
 
 Also inspect **front, 40°, 90° and 180°** in the studio, then complete a short
 Countryside Mobu Dash race. Check the mouth in moving side views, the winner's

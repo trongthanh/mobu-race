@@ -1,6 +1,6 @@
 // Headless Mid-Autumn regression checks. Run: node tests/moon-check.mjs
 import assert from 'node:assert/strict';
-import * as THREE from '../public/vendor/three.module.js';
+import * as THREE from 'three';
 import { LANTERN_SHAPES, lanternSpecFromSeed, createLantern } from '../public/js/lanterns.js';
 import { createMobu, disposeRig } from '../public/js/mobu.js';
 import { createDuck } from '../public/js/duck.js';

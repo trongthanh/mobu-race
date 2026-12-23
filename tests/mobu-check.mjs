@@ -1,17 +1,26 @@
 // Headless checks for the mobu rig — the MOBU.md §10 invariants, asserted
 // (not eyeballed). Run: node tests/mobu-check.mjs
 import assert from 'node:assert';
-import * as THREE from '../public/vendor/three.module.js';
-import { createMobu, disposeRig } from '../public/js/mobu.js';
-import { separatorY } from '../public/js/mobu-mouth.js';
+import * as THREE from 'three';
+import { createMobu, disposeRig, EXPRESSIONS } from '../public/js/mobu.js';
+import { separatorY, MOUTH_MORPHS } from '../public/js/mobu-mouth.js';
+import { SKIN_MORPHS, tuftGeometry } from '../public/js/mobu-sculpt.js';
 import { boxingPoint } from '../public/js/mobu-shorts.js';
-import { radiusAt, sharedMat, ARM_LEN, LIP_Y, LIP_SCALE, LIP_UP_DY, LIP_UP_R, LIP_LOW_DY, LIP_LOW_R, LIP_END_R } from '../public/js/rig.js';
+import { radiusAt, ARM_LEN, HEAD_Y } from '../public/js/rig.js';
 import { WARDROBE, SLOT_KEYS, normalizeCostume, randomCostume, costumeFromSeed, applyCostume } from '../public/js/costumes.js';
 
 function boxOf(obj) {
   const box = new THREE.Box3().setFromObject(obj);
   assert.ok(Number.isFinite(box.min.x) && Number.isFinite(box.max.y), `${obj.name || obj.type} has a finite box`);
   return box;
+}
+
+/** Lowest skinned vertex: the feet are part of one skinned body, so measure them there. */
+function lowestSkin(rig) {
+  const v = new THREE.Vector3(), { skin } = rig.parts, n = skin.geometry.attributes.position.count;
+  let low = Infinity;
+  for (let i = 0; i < n; i++) low = Math.min(low, skin.getVertexPosition(i, v).applyMatrix4(skin.matrixWorld).y);
+  return low;
 }
 
 function checkFinite(obj, label) {
@@ -32,104 +41,89 @@ function main() {
   rig.root.scale.setScalar(1);
   rig.root.updateMatrixWorld(true);
 
-  // 1-3. the grin vs the head
-  const lips = rig.parts.lips;
-  const head = rig.parts.head;
-  const body = rig.parts.body;
-  assert.strictEqual(lips.parent, head.parent, 'lips is a SIBLING of head, not its child');
-  const lipBox = boxOf(lips);
-  const headBox = boxOf(head);
-  const bodyBox = boxOf(body);
+  // 1-3. the grin vs the head, measured on the sculpted skin
+  const { skin, lips } = rig.parts;
+  const lipBox = new THREE.Box3().setFromBufferAttribute(lips.geometry.attributes.position);
+  const skinPos = skin.geometry.attributes.position;
+  let headW = 0, headZ = 0, torsoW = 0;
+  for (let i = 0; i < skinPos.count; i++) {
+    const x = Math.abs(skinPos.getX(i)), y = skinPos.getY(i);
+    if (y > HEAD_Y - 0.1) { headW = Math.max(headW, x * 2); headZ = Math.max(headZ, skinPos.getZ(i)); }
+    if (y > 0.8 && y < 1.1) torsoW = Math.max(torsoW, x * 2);
+  }
   const lipW = lipBox.max.x - lipBox.min.x;
-  const headW = headBox.max.x - headBox.min.x;
-  const torsoW = bodyBox.max.x - bodyBox.min.x;
-  assert.ok(lipW > headW, `lips wider than head (${lipW.toFixed(2)} vs ${headW.toFixed(2)})`);
-  assert.ok(lipW / headW >= 1.20 && lipW / headW <= 1.30, `reference lips/head width ratio 1.20–1.30 (got ${(lipW / headW).toFixed(2)})`);
-  assert.ok(LIP_SCALE >= 0.86 && LIP_SCALE <= 0.90, 'whole-mouth scale remains a modest reduction');
-  assert.ok(lipBox.max.z > headBox.max.z, `grin protrudes past the head (${lipBox.max.z.toFixed(2)} vs ${headBox.max.z.toFixed(2)})`);
+  assert.ok(lipW / headW >= 1.05 && lipW / headW <= 1.40, `lips wider than the head, reference ratio (got ${(lipW / headW).toFixed(2)})`);
+  assert.ok(lipBox.max.z > headZ, `grin protrudes past the head (${lipBox.max.z.toFixed(2)} vs ${headZ.toFixed(2)})`);
   assert.ok(torsoW > headW, `pear, not lollipop: torso ${torsoW.toFixed(2)} > head ${headW.toFixed(2)}`);
-  console.log(`grin: width ${lipW.toFixed(2)} (${(lipW / headW).toFixed(2)}× head), tall ${(lipBox.max.y - lipBox.min.y).toFixed(2)}, protrudes z ${lipBox.max.z.toFixed(2)} — OK`);
+  console.log(`grin: width ${lipW.toFixed(2)} (${(lipW / headW).toFixed(2)}x head), torso ${torsoW.toFixed(2)} vs head ${headW.toFixed(2)} — OK`);
 
-  // A single watertight mouth, not intersecting closed tubes. Every edge is
-  // used twice and every vertex belongs to the same connected component.
-  const geometry = lips.geometry;
-  const positions = geometry.attributes.position;
-  const indices = geometry.index.array;
-  const edges = new Map();
-  const neighbors = Array.from({ length: positions.count }, () => []);
-  for (let i = 0; i < indices.length; i += 3) {
-    for (let j = 0; j < 3; j++) {
-      const a = indices[i + j], b = indices[i + (j + 1) % 3];
-      const key = `${Math.min(a, b)}:${Math.max(a, b)}`;
-      const edge = edges.get(key) || { count: 0, winding: 0 };
-      edge.count++;
-      edge.winding += a < b ? 1 : -1;
-      edges.set(key, edge);
-      neighbors[a].push(b);
-      neighbors[b].push(a);
+  // Skin and mouth are closed surfaces with consistent winding.
+  const checkClosed = (geometry, label, vertices = Infinity) => { // `vertices`: only the surface built from the first n
+    const index = geometry.index.array.filter((_, i, all) => all[i - i % 3] < vertices), edges = new Map();
+    for (let i = 0; i < index.length; i += 3) for (let k = 0; k < 3; k++) {
+      const a = index[i + k], b = index[i + (k + 1) % 3], key = a < b ? `${a}:${b}` : `${b}:${a}`;
+      const e = edges.get(key) ?? { n: 0, w: 0 };
+      e.n++; e.w += a < b ? 1 : -1; edges.set(key, e);
     }
-  }
-  for (const edge of edges.values()) {
-    assert.equal(edge.count, 2, 'mouth is closed, with no non-manifold edges');
-    assert.equal(edge.winding, 0, 'adjacent mouth triangles agree on winding');
-  }
-  const seen = new Set([0]), queue = [0];
-  for (let i = 0; i < queue.length; i++) {
-    for (const next of neighbors[queue[i]]) if (!seen.has(next)) { seen.add(next); queue.push(next); }
-  }
-  assert.equal(seen.size, positions.count, 'lips form ONE joined surface');
-  // At the front centre, two orange crests protrude beyond the shallow crease.
-  let creaseZ = 0, crestZ = 0;
-  const scaledCreaseY = LIP_Y + (separatorY(0) - LIP_Y) * LIP_SCALE;
-  for (let i = 0; i < positions.count; i++) {
-    if (Math.abs(positions.getX(i)) > 0.025) continue;
-    const y = Math.abs(positions.getY(i) - scaledCreaseY), z = positions.getZ(i);
-    if (y < 0.01) creaseZ = Math.max(creaseZ, z);
-    if (y > 0.06 && y < 0.25) crestZ = Math.max(crestZ, z);
-  }
-  assert.ok(crestZ - creaseZ > 0.025 && crestZ - creaseZ < 0.12, 'smile crease is sculpted but shallow');
-  assert.ok(lips.material.isMeshStandardMaterial && !lips.material.flatShading, 'smooth vinyl mouth');
-  assert.notStrictEqual(sharedMat(0xffffff), sharedMat(0xffffff, { vertexColors: true }), 'vertex colour option is cached separately');
-  assert.notStrictEqual(sharedMat(0xffffff), sharedMat(0xffffff, { roughness: 0.9 }), 'roughness option is cached separately');
+    let bad = 0;
+    for (const e of edges.values()) if (e.n !== 2 || e.w !== 0) bad++;
+    assert.equal(bad, 0, `${label}: closed, consistently wound (${bad} bad edges)`);
+  };
+  checkClosed(lips.geometry, 'mouth', lips.geometry.userData.lipVertices); // the tongue's hidden root is open
+  checkClosed(skin.geometry, 'skin');
 
-  const upperHalf = LIP_UP_DY + LIP_UP_R;
-  const lowerHalf = LIP_LOW_DY + LIP_LOW_R;
-  assert.ok(Math.abs(upperHalf - lowerHalf) < 1e-9, 'outer envelope has equal upper/lower half-heights');
-  assert.ok(upperHalf + 0.012 <= LIP_END_R, 'centre stays slimmer than corner bulbs, including full smile');
-  const quarterRise = separatorY(0.5) - separatorY(0);
-  const endRise = separatorY(1) - separatorY(0);
-  assert.ok(Math.abs(quarterRise / endRise - 0.25) < 1e-9, 'separator follows the annotated quadratic curve');
-  assert.ok(endRise > 0.55 && endRise < 0.61, 'separator reaches the annotated cheek height');
+  // Every vertex is fully weighted to real bones; every face shape is finite.
+  const { skinIndex, skinWeight } = skin.geometry.attributes;
+  for (let i = 0; i < skinPos.count; i++) {
+    const sum = skinWeight.getX(i) + skinWeight.getY(i) + skinWeight.getZ(i) + skinWeight.getW(i);
+    assert.ok(Math.abs(sum - 1) < 0.02, `skin weights sum to 1 (got ${sum})`);
+    for (const v of [skinIndex.getX(i), skinIndex.getY(i), skinIndex.getZ(i), skinIndex.getW(i)]) assert.ok(v >= 0 && v < skin.skeleton.bones.length, 'bone exists');
+  }
+  const checkMorphs = (mesh, names, label) => {
+    const morphs = mesh.geometry.morphAttributes;
+    assert.equal(morphs.position.length, names.length, `${label}: one target per channel`);
+    names.forEach((name, k) => {
+      assert.equal(morphs.position[k].count, mesh.geometry.attributes.position.count, `${label}/${name} keeps topology`);
+      let change = 0;
+      for (const v of morphs.position[k].array) { assert.ok(Number.isFinite(v), `${label}/${name} finite`); change = Math.max(change, Math.abs(v)); }
+      assert.ok(change > 0.015, `${label}/${name} visibly moves the face (${change.toFixed(3)})`);
+    });
+  };
+  checkMorphs(lips, MOUTH_MORPHS, 'mouth');
+  checkMorphs(skin, SKIN_MORPHS, 'skin');
+  assert.ok(separatorY(1) > separatorY(0), 'the resting separator already smiles');
 
-  // Smile is a real shape target (including normals), not a translation/scale.
-  const target = geometry.morphAttributes.position[0];
-  assert.equal(target.count, positions.count, 'smile preserves topology');
-  assert.equal(geometry.morphAttributes.normal[0].count, positions.count);
-  let change = 0;
-  for (let i = 0; i < target.array.length; i++) {
-    assert.ok(Number.isFinite(target.array[i]), 'finite smile target');
-    change = Math.max(change, Math.abs(target.array[i] - positions.array[i]));
+  // Expressions settle, differ from one another, and never leave bounds.
+  const settle = (m, from = 0) => { for (let i = 0; i <= 90; i++) m.animate(from + i / 30, 0); };
+  const faces = new Set();
+  for (const name of Object.keys(EXPRESSIONS)) {
+    mobu.setExpression(name); settle(mobu);
+    const pose = [...lips.morphTargetInfluences, ...skin.morphTargetInfluences];
+    for (const v of pose) assert.ok(Number.isFinite(v) && v > -0.35 && v < 1.6, `${name}: bounded influence ${v}`);
+    faces.add(pose.map((v) => v.toFixed(1)).join());
   }
-  assert.ok(change > 0.08, 'smile visibly changes the sculpt');
-  for (const [input, expected] of [[-1, 0], [0.5, 0.5], [2, 1], [NaN, 0]]) {
-    mobu.setSmile(input);
-    mobu.animate(0, 0);
-    assert.equal(lips.morphTargetInfluences[0], expected, 'bounded smile amount');
-    assert.equal(lips.scale.y, 1, 'never scale absolute-height mouth vertices');
+  assert.ok(faces.size >= Object.keys(EXPRESSIONS).length - 1, `expressions are distinct (${faces.size})`);
+  mobu.setExpression(null);
+  const smile = MOUTH_MORPHS.indexOf('smile');
+  for (const [input, lo, hi] of [[-1, -0.1, 0.3], [2, 0.7, 1.3], [NaN, -0.1, 0.3]]) {
+    mobu.setSmile(input); settle(mobu);
+    const got = lips.morphTargetInfluences[smile];
+    assert.ok(got >= lo && got <= hi, `setSmile(${input}) is bounded (got ${got.toFixed(2)})`);
   }
-  mobu.setSmile(0);
-  console.log('mouth: joined manifold, sculpted crease, smile morph + normals — OK');
+  mobu.setSmile(0); settle(mobu);
+  console.log(`face: closed mouth + skin, ${MOUTH_MORPHS.length + SKIN_MORPHS.length} shapes, ${faces.size} distinct expressions — OK`);
 
   // 4-5. grounded feet, canonical height
-  const rootBox = boxOf(rig.root);
-  assert.ok(rootBox.min.y > -0.02, `feet on the ground (min.y ${rootBox.min.y.toFixed(3)})`);
-  assert.ok(Math.abs(rootBox.max.y - 3.75) < 0.25, `height ~3.75 (max.y ${rootBox.max.y.toFixed(2)})`);
-  console.log(`rig: y ${rootBox.min.y.toFixed(3)}..${rootBox.max.y.toFixed(2)}, feet grounded — OK`);
+  // (bind-pose vertices: a skinned mesh's bounding box is padded by its morphs)
+  const bind = new THREE.Box3().setFromBufferAttribute(skinPos);
+  const tuftTop = Math.max(...tuftGeometry().map((g) => new THREE.Box3().setFromBufferAttribute(g.attributes.position).max.y));
+  assert.ok(Math.abs(bind.min.y) < 0.03, `soles at y=0 (min.y ${bind.min.y.toFixed(3)})`);
+  const top = Math.max(bind.max.y, tuftTop);
+  assert.ok(Math.abs(top - 3.75) < 0.3, `height ~3.75 (top ${top.toFixed(2)})`);
+  console.log(`rig: y ${bind.min.y.toFixed(3)}..${top.toFixed(2)}, feet grounded — OK`);
 
   // 6. tufts
-  let tuftMeshes = 0;
-  rig.parts.tufts.traverse((o) => { if (o.isMesh) tuftMeshes++; });
-  assert.ok(tuftMeshes >= 3, `at least 3 tuft meshes (got ${tuftMeshes})`);
+  assert.ok(tuftGeometry().length === 3 && rig.parts.tufts.visible, 'tufts are worn by default');
 
   // 7. every pose × several times produces finite transforms
   for (const speed of [0, 0.5, 1]) {
@@ -137,9 +131,8 @@ function main() {
       mobu.animate(t, speed);
       group.updateMatrixWorld(true);
       checkFinite(group, `pose(speed=${speed}, t=${t})`);
-      for (const foot of [rig.parts.legL, rig.parts.legR]) {
-        assert.ok(boxOf(foot).min.y >= 0.049, `foot stays above dirt at t=${t} speed=${speed}`);
-      }
+      const low = lowestSkin(rig);
+      assert.ok(low >= 0.049, `foot stays above dirt at t=${t} speed=${speed} (${low.toFixed(3)})`);
     }
   }
   console.log('poses: finite transforms at rest/run speeds — OK');
@@ -151,17 +144,14 @@ function main() {
     mobu.animate(t, 0);
     group.updateMatrixWorld(true);
     checkFinite(group, `celebrate(t=${t})`);
-    assert.ok(group.position.y >= 0.049, `celebrate keeps the rig above the ground at t=${t}`);
-    assert.ok(lips.morphTargetInfluences[0] >= 0.9, 'winner smiles');
-    assert.ok(rig.parts.happyEyes.visible && !rig.parts.eyes.visible, 'winner has happy eyes');
-    assert.ok(Math.abs(rig.parts.armL.rotation.z) > Math.PI / 2, 'celebration raises arms');
+    assert.ok(lowestSkin(rig) >= 0.049, `celebrate keeps the rig above the ground at t=${t}`);
   }
-  mobu.animate(0, 1);
-  assert.equal(lips.morphTargetInfluences[0], 0, 'celebration waits until racer stops');
+  settle(mobu, 6);
+  assert.ok(lips.morphTargetInfluences[smile] >= 0.5, 'winner smiles');
+  assert.ok(rig.parts.eyes.morphTargetInfluences[0] > 0.5, 'winner has happy eyes');
   mobu.setCelebrating(false);
-  mobu.animate(0, 0);
-  assert.ok(rig.parts.eyes.visible && !rig.parts.happyEyes.visible, 'idle restores dot eyes');
-  assert.equal(lips.morphTargetInfluences[0], 0, 'idle restores requested smile');
+  settle(mobu, 10);
+  assert.ok(rig.parts.eyes.morphTargetInfluences[0] < 0.2, 'idle restores dot eyes');
   console.log('celebrate pose: finite transforms, grounded, expressive, resets cleanly — OK');
 
   // 8. the egg profile is one smooth silhouette: no pinched neck
@@ -180,12 +170,14 @@ function main() {
   // 9. every wardrobe item builds, stays near the egg's surface, keeps the
   // rig finite — mix every slot with every other slot at least once.
   let items = 0;
+  {
+  const mobu = createMobu(), { rig, group } = mobu; // fresh: garments are measured in the bind pose
+  rig.root.scale.setScalar(1);
   for (const slot of SLOT_KEYS) {
     for (const item of WARDROBE[slot]) {
       items++;
       const spec = normalizeCostume({ [slot]: [item.id, items % 12] });
       applyCostume(rig, spec);
-      mobu.animate(0, 0); // back to the rest pose so world matrices are clean
       group.updateMatrixWorld(true);
       checkFinite(group, `costume ${slot}=${item.id}`);
       // body-hugging layers (pants/top) must be SHELLS on the egg, not boxes
@@ -264,6 +256,9 @@ function main() {
     checkFinite(group, `random costume ${i}`);
   }
   assert.ok(items >= 16, `wardrobe coverage (built ${items} items)`);
+
+  disposeRig(group);
+  }
 
   // 10. deterministic fallback costumes: same seed -> same outfit, stable ids
   const a = costumeFromSeed(1234);

@@ -7,7 +7,7 @@
 // into the fog, a pond sits in the infield, and the valley is dressed with
 // trees, bushes, farm animals, hay bales and a windmill.
 
-import * as THREE from '../vendor/three.module.js';
+import * as THREE from 'three';
 import { waterAt, createLakeGeometry } from './surface.js';
 import { addMoonSky, addFestivalLights } from './moon-festival.js';
 import { createGoat, createCoconutPalm, trackFacingYaw } from './countryside.js';

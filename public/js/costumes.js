@@ -6,7 +6,7 @@
 //   - no high edge (collar) may come forward of the mobu's sides.
 // A costume spec is plain JSON, one [itemId, paletteIndex] pair per slot:
 //   { pants: ['classic', 0], top: ['none', 0], head: ['none', 0], face: ['none', 0] }
-import * as THREE from '../vendor/three.module.js';
+import * as THREE from 'three';
 import { boxingLeg, boxingPatchPoint } from './mobu-shorts.js';
 import {
   sharedMat, lathe, radiusAt, surfacePoint, tubeBetween,

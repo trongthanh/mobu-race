@@ -1,5 +1,5 @@
 // Moon-edition scenery; deliberately absent from the ordinary daytime world.
-import * as THREE from '../vendor/three.module.js';
+import * as THREE from 'three';
 import { createLantern } from './lanterns.js';
 
 export function addMoonSky(scene, radius) {

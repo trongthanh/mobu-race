@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import * as THREE from '../public/vendor/three.module.js';
+import * as THREE from 'three';
 import { createWatcher, disposeRig } from '../public/js/mobu.js';
 import { visitorStyleFromSeed, VISITOR_HAIR, VISITOR_OUTFITS } from '../public/js/visitors.js';
 

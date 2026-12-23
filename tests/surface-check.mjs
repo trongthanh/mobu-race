@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import * as THREE from '../public/vendor/three.module.js';
+import * as THREE from 'three';
 import { waterAt, createLakeGeometry, createSurfaceTrail } from '../public/js/surface.js';
 import { createDuck } from '../public/js/duck.js';
 import { DUCK_OUTFITS, duckCostumeFromSeed } from '../public/js/duck-costumes.js';
@@ -43,14 +43,18 @@ for (const theme of themes) {
   }
   disposeRig(duck.group);
 }
-const mobu = createMobu();
+const mobu = createMobu({ lod: 1 });
+const lowest = [];
 for (let i = 0; i < 100; i++) {
   mobu.animate(i / 30, 0.8, { distance: i / 10, turn: 0.2 });
   mobu.group.updateMatrixWorld(true);
-  const feet = [mobu.rig.parts.legL, mobu.rig.parts.legR].map(leg => new THREE.Box3().setFromObject(leg).min.y);
-  assert.ok(feet.every(y => y >= 0.049), 'running feet do not sink below dirt');
-  assert.ok(feet.some(y => y < 0.051), 'at least one planted foot supports the waddle');
+  let low = Infinity;
+  const { skin } = mobu.rig.parts, v = new THREE.Vector3();
+  for (let k = 0; k < skin.geometry.attributes.position.count; k++) low = Math.min(low, skin.getVertexPosition(k, v).applyMatrix4(skin.matrixWorld).y);
+  assert.ok(low >= 0.049, `running feet do not sink below dirt (${low.toFixed(3)})`);
+  lowest.push(low);
 }
+assert.ok(lowest.filter(y => y < 0.056).length > 25, 'a planted foot supports the stride, between the hops');
 const scene = new THREE.Scene();
 for (const lake of [false, true]) {
   const trail = createSurfaceTrail(scene, lake, 42);

@@ -1,6 +1,6 @@
 // Small, deterministic countryside props. Moon-edition replacements are
 // opt-in at world construction; the daytime sheep and pines stay unchanged.
-import * as THREE from '../vendor/three.module.js';
+import * as THREE from 'three';
 
 const mat = (color, options = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.9, ...options });
 

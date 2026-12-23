@@ -21,7 +21,24 @@ To bind only the Tailscale interface, set `HOST` to this machine's Tailscale IPv
 (or use the machine's Tailscale DNS name). The live multiplayer route is `/live`.
 
 Inspect the reference-based character at http://localhost:3000/mobu-lab.html: turntable,
-smile slider, running and celebration poses, plus a seeded outfit preview.
+smile slider, 13 expressions, running and celebration poses, plus a seeded outfit preview.
+http://localhost:3000/world-lab.html?course=1.05 shows the dirt course on its own.
+
+### Graphics
+
+The dirt track renders with **WebGPU** (Chrome/Edge 113+, Safari 26+); other browsers fall
+back to the simpler scene over WebGL2. In the Camera panel:
+
+- **Time of day** follows the local clock (Live) or a preset; `?time=17.6` pins an hour.
+- **Graphics** (`?quality=cinematic|balanced|speed`): *Ray-traced* marches rays through the
+  depth buffer for bounce light and occlusion (screen-space; browsers expose no hardware ray
+  tracing), *Balanced* uses occlusion only, *120 fps* trims both. All render below output
+  size and upscale temporally, to at most 3840×2160 (2048×1280 on *120 fps*).
+
+Sustained on a base Apple M2 with nothing else running, 8 racers: 126 fps (*120 fps*, 2048×1280), 71 fps (*Balanced*,
+2560×1600), 49 fps (*Ray-traced*, 2560×1600), 42 fps (*Balanced*, 3840×2160). During a race
+the internal resolution drops automatically if the frame rate does.
+Ground textures are CC0 from Poly Haven (`public/assets/textures/ATTRIBUTION.md`).
 
 Open http://localhost:3000 for a complete private race in the current tab. Open http://localhost:3000/live in one tab per participant for the real-time multiplayer race.
 
@@ -45,6 +62,7 @@ node tests/mobu-check.mjs   # headless mobu rig invariants (MOBU.md §10)
 node tests/moon-check.mjs   # seeded lantern shapes, carry poses, disposal, lighting budget
 node tests/scenery-check.mjs # track-facing houses, Moon-only goats/palms, grounded geometry
 node tests/surface-check.mjs # waves, buoyancy, duck wardrobe, foot contact, trail pools
+node tests/daylight-check.mjs # sun by the hour, deterministic course layout
 node tests/visitor-check.mjs # seeded visitor looks, planted feet, poses, mesh budget
 ```
 
@@ -153,7 +171,10 @@ public/js/duck.js      Buoyant duck rig and swim/celebration poses
 public/js/duck-costumes.js  Eight seeded, fitted duck costume themes
 public/js/rig.js       Mobu rig spec: canonical measurements, egg profile, materials
 public/js/mobu.js      Smooth Mobu rig + expressive pose engine, name sprites, visitor API
-public/js/mobu-mouth.js Closed sculpted lips with a smile position/normal morph target
+public/js/mobu-sculpt.js One-piece skinned body: distance field, bones, weights, face morphs
+public/js/mobu-mouth.js Sculpted lips and tongue with eight blendable mouth shapes
+public/js/engine/      WebGPU pipeline, quality tiers, time-of-day lighting, shader helpers
+public/js/world/       Photoreal dirt course: ground, grass, pond, trees, props
 public/js/mobu-shorts.js Two-leg boxing trunks and fitted patch geometry
 public/mobu-lab.html   Model studio: turntable, smile, poses and outfit inspection
 public/js/visitors.js  Soft chibi spectators, seeded appearance, articulated cheering

@@ -17,6 +17,7 @@ PLAN.md for the original brief.
 - `node tests/mobu-check.mjs` — headless mobu rig invariants from `ref/MOBU.md` §10
   (grin/head ratios, grounded feet, ~3.75 canonical height, garment shells, pose
   finiteness). Run it after touching `rig.js` / `mobu.js` / `costumes.js`.
+- `node tests/daylight-check.mjs` — sun position by hour, deterministic dirt-course layout.
 - `node tests/moon-check.mjs` — seeded lantern shapes, carry poses, ground clearance,
   disposal and fixed lighting budget for the `/moon` Mid-Autumn edition.
 - `node tests/scenery-check.mjs` — track-facing house facades in both editions;
@@ -67,13 +68,27 @@ Cloudflare build triggered by Git.
 - `public/js/rig.js` — canonical mobu measurements, egg-profile math (`radiusAt(y)`),
   memoised materials. Ported from `ref/MOBU.md` — keep the relationship invariants there
   intact (`HIP_R > HEAD_R`, `LIP_R = 1.1 × HEAD_R`, `DY ≈ 0.60 × R`).
-- `public/js/mobu.js` — mobu mesh + pose engine (lathed egg, two-sausage grin), watcher
+- `public/js/mobu-sculpt.js` / `mobu-mouth.js` — his body as ONE skinned surface (signed
+  distance field → mesh, bones, weights, face morphs) and the lips/tongue with 8 morphs.
+- `public/js/mobu.js` — mobu rig + pose/expression engine (`EXPRESSIONS`), watcher
   avatars, name sprites, `disposeRig`. Racers are built in canonical units (3.75 tall)
   and scaled by `MOBU_SCALE` as ONE unit.
 - `public/js/costumes.js` — mix-and-match wardrobe: pants / top / head / face slots,
   each `[itemId, paletteIndex]`; `applyCostume`, `randomCostume`, seed-based outfits.
 - `public/js/confetti.js` — winner celebration (dependency-free canvas).
-- `public/vendor/three.module.js` — vendored Three.js; clients load plain ES modules from
+- `public/js/engine/` — WebGPU renderer: `pipeline.js` (quality tiers, SSGI/GTAO, temporal
+  upscaling, governor), `daylight.js` (sun/moon/sky/exposure from the hour), `tsl.js`
+  (shared shader helpers), `upscaler.js` (patched three.js TAAU), `bake.js`, `textures.js`.
+- `public/js/world/` — the photoreal dirt course. Used for the ordinary Mobu course on
+  WebGPU only; `environment.js` still builds Lake, Moon and the WebGL2 fallback. Both must
+  agree on `lanePoint`. Swaying vertices go through `displaced()`, dust/glows through
+  `ghostly()` and name tags through `tagged()`, or the upscaler smears them. The course lives as long as the page:
+  `relayout()` swaps only length-dependent geometry and `prepare()` builds it between frames.
+  Keep layout values in `courseUniforms` and repeated props in the instance pool; a new
+  material or `InstancedMesh` per race recompiles shaders and freezes the page. Never put a
+  `select()`/`If` around an SSGI sample: three r186 then loops forever building the shader.
+- `public/vendor/three.webgpu.js`, `three.tsl.js`, `addons/` — vendored Three.js r186; every
+  module imports `'three'` through the page's import map. Clients load plain ES modules from
   the static `public/` root. There is no bundler: Cloudflare Pages runs the lightweight
   `build:pages` step only to copy `public/` and generate the Worker endpoint config.
 
