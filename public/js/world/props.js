@@ -16,7 +16,7 @@ const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const UP = V(0, 1, 0);
 const { clamp, smoothstep, lerp } = THREE.MathUtils;
 
-function rng(seed = 1) {
+export function rng(seed = 1) {
   let a = seed >>> 0;
   return () => {
     a = (a + 0x6D2B79F5) | 0;
@@ -166,7 +166,7 @@ function projectUVs(g, tile, scale, offset, strip) {
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler();
 
 /** Collects pieces and merges them into one mesh per material. */
-class Bake {
+export class Bake {
   constructor(seed = 1, scale = 1) {
     this.parts = new Map();
     this.rand = rng(seed);
@@ -242,9 +242,9 @@ class Bake {
   }
 }
 
-const shade = (hex, k) => new THREE.Color(hex).multiplyScalar(k);
+export const shade = (hex, k) => new THREE.Color(hex).multiplyScalar(k);
 const pick = (rand, list) => list[Math.floor(rand() * list.length)];
-const lathe = (profile, seg = 20) => new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(r, y)), seg);
+export const lathe = (profile, seg = 20) => new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(r, y)), seg);
 
 // ---------------------------------------------------------------- cottage
 function flowers(b, x, y, z, width, rand) {

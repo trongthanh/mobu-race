@@ -22,11 +22,12 @@ To bind only the Tailscale interface, set `HOST` to this machine's Tailscale IPv
 
 Inspect the reference-based character at http://localhost:3000/mobu-lab.html: turntable,
 smile slider, 13 expressions, running and celebration poses, plus a seeded outfit preview.
-http://localhost:3000/world-lab.html?course=1.05 shows the dirt course on its own.
+http://localhost:3000/world-lab.html?course=1.05 shows the dirt course on its own;
+add `&lake` for the lake.
 
 ### Graphics
 
-The dirt track renders with **WebGPU** (Chrome/Edge 113+, Safari 26+); other browsers fall
+Both courses render with **WebGPU** (Chrome/Edge 113+, Safari 26+); other browsers fall
 back to the simpler scene over WebGL2. In the Camera panel:
 
 - **Time of day** follows the local clock (Live) or a preset; `?time=17.6` pins an hour.
@@ -36,8 +37,13 @@ back to the simpler scene over WebGL2. In the Camera panel:
   size and upscale temporally, to at most 3840×2160 (2048×1280 on *120 fps*).
 
 Sustained on a base Apple M2 with nothing else running, 8 racers: 126 fps (*120 fps*, 2048×1280), 71 fps (*Balanced*,
-2560×1600), 49 fps (*Ray-traced*, 2560×1600), 42 fps (*Balanced*, 3840×2160). During a race
-the internal resolution drops automatically if the frame rate does.
+2560×1600), 49 fps (*Ray-traced*, 2560×1600), 42 fps (*Balanced*, 3840×2160). The lake costs more: 93, 54 and 39 fps on the
+first three, measured on a busier machine where the dirt track reached 116 fps on *120 fps*. During a race
+the internal resolution drops automatically when that helps the frame rate, down to a floor.
+
+From 20 racers up, `crowd.js` keeps the picture sharp instead: one shared shadow draw for the
+whole field, a single light draw for each distant racer, and name tags only for the leaders and
+the nearest. 100 runners hold 50-60 fps on *Balanced* at 2560×1600; 100 pedal boats, 38-50.
 Ground textures are CC0 from Poly Haven (`public/assets/textures/ATTRIBUTION.md`).
 
 Open http://localhost:3000 for a complete private race in the current tab. Open http://localhost:3000/live in one tab per participant for the real-time multiplayer race.
@@ -48,7 +54,7 @@ Open **http://localhost:3000/moon** (also `/moon/`) for a private **Tết Trung 
 - A silver full moon, starry night, warm house windows, and swaying lantern garlands around the track and audience.
 - Goats and feathered coconut palms replace sheep and pines **only in the Moon edition**. House window facades face the track in both editions.
 - Land-racing Mobus keep their random clothes and carry seeded Vietnamese paper lanterns: star, bunny, rooster, fish, boat, pig, butterfly, Mobu, airplane, lotus, and dragon. Deep translucent paper sides reveal a warm inner glow, and the Mobu lantern has curved smiling lips.
-- Both courses get the night scenery; ducks and spectators do not carry lanterns.
+- Both courses get the night scenery; pedal-boat riders and spectators do not carry lanterns.
 - Lantern 🏮 start buttons and mooncake 🥮 winner celebrations. The ordinary `/` and `/live` editions stay daytime.
 
 This is a client-side skin, not a new race type or multiplayer room. Direct entries and refreshes work on both the Node server and Cloudflare Pages; no Worker configuration changes are needed.
@@ -61,7 +67,8 @@ node tests/plan-check.mjs   # statistical check of pack pacing, drama, no stalls
 node tests/mobu-check.mjs   # headless mobu rig invariants (MOBU.md §10)
 node tests/moon-check.mjs   # seeded lantern shapes, carry poses, disposal, lighting budget
 node tests/scenery-check.mjs # track-facing houses, Moon-only goats/palms, grounded geometry
-node tests/surface-check.mjs # waves, buoyancy, duck wardrobe, foot contact, trail pools
+node tests/surface-check.mjs # waves, buoyancy, Mobu aboard his pedal boat, foot contact, trail pools
+node tests/crowd-check.mjs   # distant racers, shared shadows, tags, resolution governor
 node tests/daylight-check.mjs # sun by the hour, deterministic course layout
 node tests/visitor-check.mjs # seeded visitor looks, planted feet, poses, mesh budget
 ```
@@ -116,9 +123,9 @@ fallback. The production build replaces it with the Worker endpoint.
   start line. Step 2: the host hits "Start race" for the 3-2-1 countdown, and they're off.
   A quick generator fills the field with numbered racers (001, 002, …) in one click, and
   the last setup draft is kept in localStorage and recovered the next time the host joins.
-- **Costumes** — ducks wear fitted, continuous garments in eight themes: sailor, pirate,
-  raincoat, chef, wizard, bee, lifeguard and royal, with coordinated hats, stripes,
-  buttons and accessories. Mobus get nine coordinated looks (farmer, athlete, chef,
+- **Lake Duck Derby** — every racer is Mobu riding a duck-shaped pedal boat, in one of
+  eight liveries. He pedals, steers and celebrates aboard, dressed from his usual wardrobe.
+- **Costumes** — Mobus get nine coordinated looks (farmer, athlete, chef,
   royal, explorer, mushroom, varsity, winter stripes and party), plus occasional
   mix-and-match outfits. Lower wear is about 96% pants/shorts and 4% skirts;
   signature and plain shorts have separate boxing-trunk legs and an elastic waistband.
@@ -132,9 +139,9 @@ fallback. The production build replaces it with the Worker endpoint.
   shared baseline so racers run close together, with staggered surge bumps for challengers
   so the lead changes hands mid-race without anyone stopping or "acting". Clients animate
   from the same server-authored plan, so everyone sees the same race.
-- **Surface motion** — a tessellated lake and duck buoyancy share the same analytic
-  waves and normals; ducks paddle alternating webbed feet, roll gently on the water,
-  lean into turns and leave expanding world-space wakes. On dirt, strides follow
+- **Surface motion** — the lake and the boats' buoyancy share the same analytic waves.
+  On WebGPU the water also refracts its bed, reflects the scene by marching rays through
+  the depth buffer, and runs a ripple simulation that the hulls push wakes into. On dirt, strides follow
   distance travelled, stance feet stay grounded, torsos absorb landings and pooled
   dust puffs fade behind the racers. Sidesteps are damped rather than snapping.
   These are lightweight visual physics, not a fluid/rigid-body simulation: the
@@ -167,14 +174,15 @@ public/js/moon-festival.js Mid-Autumn moon, stars, track and audience lantern ca
 public/js/countryside.js Moon-only goat/palm builders and shared house-facing helper
 public/js/lanterns.js   Eleven seeded, framed paper lanterns and hand-held bamboo carrier
 public/js/surface.js   Shared wave sampler, tessellated lake, bounded wake/dust pools
-public/js/duck.js      Buoyant duck rig and swim/celebration poses
-public/js/duck-costumes.js  Eight seeded, fitted duck costume themes
+public/js/crowd.js     Big fields: shared shadows, distant racers, name tag selection
+public/js/duck-boat.js Duck-shaped pedal boat with Mobu aboard: liveries, pedals, buoyancy
 public/js/rig.js       Mobu rig spec: canonical measurements, egg profile, materials
 public/js/mobu.js      Smooth Mobu rig + expressive pose engine, name sprites, visitor API
-public/js/mobu-sculpt.js One-piece skinned body: distance field, bones, weights, face morphs
-public/js/mobu-mouth.js Sculpted lips and tongue with eight blendable mouth shapes
+public/js/mobu-model.js  Mobu's body from the baked GLB: bones, mouth, face shapes, clothing fit
+public/js/mobu-landmarks.js  Face, waist and arm positions shared with the bake script
+scripts/bake-mobu.mjs  Rebuilds the source GLB into a smooth, symmetric public/assets/models/mobu.glb
 public/js/engine/      WebGPU pipeline, quality tiers, time-of-day lighting, shader helpers
-public/js/world/       Photoreal dirt course: ground, grass, pond, trees, props
+public/js/world/       Photoreal valley: dirt track, lake and water, grass, trees, props
 public/js/mobu-shorts.js Two-leg boxing trunks and fitted patch geometry
 public/mobu-lab.html   Model studio: turntable, smile, poses and outfit inspection
 public/js/visitors.js  Soft chibi spectators, seeded appearance, articulated cheering

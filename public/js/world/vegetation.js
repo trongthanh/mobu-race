@@ -8,6 +8,7 @@ import {
 } from 'three/tsl';
 import { dayUniforms } from '../engine/daylight.js';
 import { displaced } from '../engine/tsl.js';
+import { waveAt, LAKE_LEVEL } from './water.js';
 import { pbr } from '../engine/textures.js';
 
 const { lerp, clamp } = THREE.MathUtils;
@@ -489,6 +490,69 @@ function flowerTuft() {
   return g;
 }
 
+/** A stand of cattails: arching blades round a few stems with brown heads. */
+function reedClump() {
+  const r = prng(61), b = new Builder();
+  const strip = (from, height, lean, dir, width, colour, bendUp = 1) => {
+    const side = V(-Math.sin(dir), 0, Math.cos(dir)), out = V(Math.cos(dir), 0, Math.sin(dir)); let prev = null;
+    for (let k = 0; k <= 5; k++) {
+      const t = k / 5, w = width * (1 - t ** 2.2) + 0.0015, p = from.clone().addScaledVector(out, lean * t * t).add(V(0, height * t * (1 - 0.16 * bendUp * t * t * lean * 2), 0));
+      const n = V(out.x * 0.5, 0.75, out.z * 0.5).normalize(), c = colour.map((v) => v * lerp(0.55, 1.15, t));
+      const row = [b.vert(p.clone().addScaledVector(side, -w), n, 0, 0, c, t * 0.5), b.vert(p.clone().addScaledVector(side, w), n, 0, 0, c, t * 0.5)];
+      if (prev) { b.tri(prev[0], prev[1], row[0]); b.tri(prev[1], row[1], row[0]); } prev = row;
+    }
+  };
+  for (let i = 0; i < 26; i++) {
+    const a = i * 2.39996, d = 0.05 + 0.26 * Math.sqrt(r()), root = V(Math.cos(a) * d, -0.05, Math.sin(a) * d);
+    strip(root, r.range(0.75, 1.35), r.range(0.10, 0.42), a + r.range(-0.5, 0.5), r.range(0.011, 0.018), i % 6 === 0 ? [0.36, 0.30, 0.10] : [0.12 + r() * 0.07, 0.24 + r() * 0.07, 0.05]);
+  }
+  for (let i = 0; i < 5; i++) {
+    const a = i * 2.1, d = r.range(0.04, 0.2), h = r.range(1.15, 1.55), top = V(Math.cos(a) * (d + 0.07), h, Math.sin(a) * (d + 0.07)), root = V(Math.cos(a) * d, -0.05, Math.sin(a) * d);
+    const at = (t) => root.clone().lerp(top, t);
+    b.tube([root, at(0.5), top], [0.008, 0.007, 0.005], 4, { tint: [0.19, 0.27, 0.09], forceUv: [0, 0] });
+    b.tube([at(0.80), at(0.815), at(0.92), at(0.935)], [0.004, 0.024, 0.024, 0.004], 7, { tint: [0.17, 0.075, 0.028], forceUv: [0, 0] });
+  }
+  const g = b.geometry(); g.setAttribute('petal', new THREE.Float32BufferAttribute(new Float32Array(b.p.length / 3), 1));
+  return g;
+}
+/** Overlapping lily pads, each notched, veined and turned up at the rim. */
+function lilyPads() {
+  const r = prng(19), b = new Builder();
+  for (const [x, z, R] of [[0, 0, 0.27], [0.36, 0.16, 0.20], [-0.27, 0.30, 0.22], [0.10, -0.38, 0.17], [-0.36, -0.17, 0.15]]) {
+    const notch = r.range(0, TAU), hue = r.range(0.85, 1.15), N = 22, lift = r.range(0.004, 0.016);
+    const mid = b.vert(V(x, lift + 0.004, z), UP, 0, 0, [0.20 * hue, 0.34 * hue, 0.09]); let prev = null;
+    for (let i = 0; i <= N; i++) {
+      const a = notch + 0.17 + i / N * (TAU - 0.34), vein = i % 2 ? 0.84 : 1.06, w = 1 + 0.03 * Math.sin(a * 5 + x * 9), row = [];
+      for (const [t, y, k] of [[0.55, 0.002, 1], [0.93, 0.003, 0.92], [1, 0.020, 1.3]]) {
+        const c = Math.cos(a), s = Math.sin(a), red = t === 1 ? 0.07 : 0;
+        row.push(b.vert(V(x + c * R * t * w, lift + y, z + s * R * t * w), V(-c * (t === 1 ? 0.6 : 0.05), 1, -s * (t === 1 ? 0.6 : 0.05)).normalize(), 0, 0, [(0.115 * vein * k + red) * hue, 0.245 * vein * k * hue, 0.055 * k]));
+      }
+      if (prev) { b.tri(mid, row[0], prev[0]); for (let q = 0; q < 2; q++) { b.tri(prev[q], row[q], row[q + 1]); b.tri(prev[q], row[q + 1], prev[q + 1]); } }
+      prev = row;
+    }
+  }
+  const g = b.geometry(); g.setAttribute('petal', new THREE.Float32BufferAttribute(new Float32Array(b.p.length / 3), 1));
+  return g;
+}
+/** An open lotus: three whorls of cupped petals about a golden heart. */
+function lotusBloom() {
+  const b = new Builder(), petal = [];
+  for (const [count, len, wide, rise, turn, lo] of [[9, 0.165, 0.050, 0.35, 0, 0.92], [8, 0.150, 0.048, 0.85, 0.35, 0.98], [6, 0.115, 0.040, 1.18, 0.1, 1.05]]) for (let i = 0; i < count; i++) {
+    const a = i / count * TAU + turn, out = V(Math.cos(a), 0, Math.sin(a)), side = V(-out.z, 0, out.x); let prev = null;
+    for (let k = 0; k <= 4; k++) {
+      const t = k / 4, w = wide * Math.sin(Math.PI * Math.min(0.97, 0.12 + t * 0.86)) ** 0.8, e = rise * (0.75 + 0.45 * t), p = out.clone().multiplyScalar(0.02 + Math.cos(e) * len * t).add(V(0, 0.035 + Math.sin(e) * len * t, 0));
+      const n = out.clone().multiplyScalar(-Math.sin(e)).add(V(0, Math.cos(e), 0)).normalize(), c = lerp(1.0, 0.72, t) * lo, tint = [Math.min(1.1, c * 1.05), lerp(1, 0.52, t) * lo, lerp(1, 0.70, t) * lo];
+      const row = [-1, 0, 1].map((q) => { petal.push(1); return b.vert(p.clone().addScaledVector(side, q * w).addScaledVector(n, Math.abs(q) * w * 0.35), n.clone().addScaledVector(side, -q * 0.45).normalize(), 0, 0, tint, 0.15 * t); });
+      if (prev) for (let q = 0; q < 2; q++) { b.tri(prev[q], prev[q + 1], row[q]); b.tri(prev[q + 1], row[q + 1], row[q]); }
+      prev = row;
+    }
+  }
+  const before = b.p.length / 3; b.tube([V(0, 0.03, 0), V(0, 0.065, 0), V(0, 0.075, 0)], [0.016, 0.030, 0.004], 9, { tint: [0.85, 0.52, 0.05], forceUv: [0, 0] });
+  for (let i = before; i < b.p.length / 3; i++) petal.push(0);
+  const g = b.geometry(); g.setAttribute('petal', new THREE.Float32BufferAttribute(petal, 1));
+  return g;
+}
+
 function noise3(x, y, z) {
   const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
   const s = (t) => t * t * (3 - 2 * t);
@@ -638,6 +702,16 @@ function flowerMaterial() {
   return m;
 }
 
+/** Afloat: each plant rides the wave under its own root and tips with it. */
+function floatingMaterial(roughness) {
+  const m = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide, roughness, metalness: 0, vertexColors: true });
+  const root = attribute('iData', 'vec4').xy, w = waveAt(root), away = positionLocal.xz.sub(root);
+  m.colorNode = vec4(mix(vec3(1), attribute('iTint', 'vec3'), attribute('petal', 'float')), 1);
+  m.normalNode = normalViewGeometry;
+  m.positionNode = displaced(positionLocal.add(vec3(0, w.x.add(dot(w.yz, away)), 0)));
+  return m;
+}
+
 // ---------------------------------------------------------------- assembly
 
 const TINTS = {
@@ -657,7 +731,7 @@ const kit = new Map();
 const share = (o) => { o.userData = { ...o.userData, shared: true }; return o; };
 const once = (key, make) => { if (!kit.has(key)) kit.set(key, make()); return kit.get(key); };
 
-export function createVegetation({ trees = [], bushes = [], flowers = [], rocks = [] } = {}) {
+export function createVegetation({ trees = [], bushes = [], flowers = [], rocks = [], reeds = [], lilies = [], lotus = [], floats = [] } = {}) {
   const group = new THREE.Group();
   group.name = 'vegetation';
   const geometries = new Set(), meshes = [];
@@ -743,6 +817,17 @@ export function createVegetation({ trees = [], bushes = [], flowers = [], rocks 
       return { p, i, tint: TINTS.flower[p.kind] ?? TINTS.flower[FLOWER_KINDS[drift]], height: 0.4 };
     }), { cast: false });
   }
+  if (reeds.length) instances('reeds', lazy('geo:reed', reedClump), lazy('reed', () => { const m = flowerMaterial(); m.positionNode = windNode(0.13, 0.012); return m; }),
+    reeds.map((p, i) => ({ p, i, tint: 0xffffff, height: 1.3 })));
+  const afloat = (name, list, make, roughness, tints) => list.length && instances(name, lazy(`geo:${name}`, make), lazy(name, () => floatingMaterial(roughness)),
+    list.map((p, i) => ({ p: { ...p, y: LAKE_LEVEL + (p.y ?? 0) }, i, tint: tints[i % tints.length], height: 1 })), { cast: name !== 'lilies' });
+  afloat('lilies', lilies, lilyPads, 0.62, [0xffffff]);
+  afloat('lotus', lotus, lotusBloom, 0.62, [0xffb3cc, 0xfff0ea, 0xff9dbd]);
+  // Black and white corks on a line mark the finish across the water.
+  afloat('corks', floats, () => {
+    const g = new THREE.SphereGeometry(0.085, 14, 10); g.translate(0, 0.01, 0); const n = g.attributes.position.count;
+    g.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(n * 3).fill(1), 3)); g.setAttribute('petal', new THREE.Float32BufferAttribute(new Float32Array(n).fill(1), 1)); return g;
+  }, 0.35, [0xf4efe2, 0x1c1a1a]);
   if (rocks.length) {
     const mat = lazy('rock', rockMaterial);
     const variants = [[], []];

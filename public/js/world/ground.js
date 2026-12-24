@@ -9,6 +9,7 @@ import {
 } from 'three/tsl';
 import { pbr } from '../engine/textures.js';
 import { dayUniforms } from '../engine/daylight.js';
+import { LAKE_LEVEL, waterClock } from './water.js';
 import { ghostly, noise, displaced, courseCoords, lampLight } from '../engine/tsl.js';
 
 const TAU = Math.PI * 2;
@@ -16,14 +17,55 @@ const TAU = Math.PI * 2;
 /** Everything the shaders need to know about a course. Uniforms, not constants:
  *  a new track length then changes numbers instead of recompiling the land. */
 export function courseUniforms() {
-  const u = { pond: uniform(new THREE.Vector4(0, 0, 1, 1)), roadZ: uniform(0), flat: uniform(new THREE.Vector2(1, 1)), rise: uniform(0) };
+  const u = { pond: uniform(new THREE.Vector4(0, 0, 1, 1)), roadZ: uniform(0), flat: uniform(new THREE.Vector2(1, 1)), rise: uniform(0),
+    lake: uniform(0), island: uniform(new THREE.Vector4(0, 0, 1, 1)) };
   return {
     ...u,
     set(L) {
       u.pond.value.set(L.pond.x, L.pond.z, L.pond.rx, L.pond.rz);
       u.roadZ.value = L.road.z0; u.flat.value.set(L.flatA, L.flatB); u.rise.value = L.RISE;
+      u.lake.value = L.lake ? 1 : 0; if (L.lake) u.island.value.set(L.island.x, L.island.z, L.island.rx, L.island.rz);
     },
   };
+}
+
+/** Photographed turf re-graded to living green, broken by dry patches. */
+function turfColour(grass, p, near, macro, meso) {
+  const g1 = texture(grass.map, p.mul(0.42)).rgb, g2 = texture(grass.map, p.yx.mul(0.131)).rgb;
+  const turf = mix(g2, g1, near.mul(0.6).add(0.2));
+  const lum = dot(turf, vec3(0.3, 0.55, 0.15)).toVar();
+  const lush = mix(vec3(0.25, 0.42, 0.075), vec3(0.40, 0.52, 0.12), smoothstep(0.25, 0.8, macro.r));
+  const dry = vec3(0.70, 0.62, 0.30);
+  const green = mix(lush, dry, smoothstep(0.58, 0.86, macro.g.mul(0.65).add(meso.r.mul(0.35))).mul(0.55));
+  return green.mul(lum.mul(2.6).add(0.10)).mul(meso.g.mul(0.5).add(0.75));
+}
+
+/** The lake's basin: turf, a muddy rim, then a pebbled bed under moving caustics. */
+export function lakeBedMaterial() {
+  const mud = pbr('mud'), grass = pbr('grass'), rock = pbr('rock');
+  const m = new THREE.MeshStandardNodeMaterial({ metalness: 0 });
+  const p = positionWorld.xz.toVar(), dist = length(positionWorld.sub(cameraPosition)).toVar(), near = smoothstep(70, 12, dist).toVar();
+  const macro = noise(p.mul(0.011)).toVar(), meso = noise(p.mul(0.083)).toVar(), fine = noise(p.mul(0.61)).toVar();
+  const up = positionWorld.y.sub(LAKE_LEVEL).add(fine.b.sub(0.5).mul(0.07)).add(meso.a.sub(0.5).mul(0.07)).toVar(); // ragged height above water
+  const turf = turfColour(grass, p, near, macro, meso);
+  const soil = texture(mud.map, p.mul(0.44)).rgb.mul(vec3(1.02, 0.90, 0.72));
+  const stones = texture(rock.map, p.mul(0.52)).rgb, pebbled = smoothstep(0.42, 0.66, meso.b.mul(0.6).add(fine.r.mul(0.4)));
+  const bed = mix(soil.mul(0.85), stones.mul(vec3(0.62, 0.60, 0.50)), pebbled.mul(0.8)).toVar();
+  const silted = mix(bed, vec3(0.075, 0.095, 0.045), smoothstep(-0.15, -1.1, positionWorld.y.sub(LAKE_LEVEL)).mul(0.75)); // weed and silt in the deep
+  const grown = smoothstep(0.050, 0.115, up).toVar(), wet = smoothstep(0.075, 0.0, up).toVar();
+  const col = mix(silted.mul(mix(1, 0.52, wet)), turf, grown).toVar();
+  // Sunlight focused by the ripples overhead: two drifting nets, kept where they cross.
+  const net = (q, k) => { const v = noise(q); return smoothstep(0.075, 0, abs(v.r.sub(v.g)).mul(k)); };
+  const drift = vec2(waterClock.mul(0.012), waterClock.mul(0.009));
+  const focus = net(p.mul(0.135).add(drift), 0.55).mul(net(p.mul(0.171).sub(drift.yx), 0.5));
+  const submerged = smoothstep(0.02, -0.10, positionWorld.y.sub(LAKE_LEVEL)), sun = max(dayUniforms.sunDir.y, 0).mul(float(1).sub(dayUniforms.night));
+  const caustic = focus.mul(submerged).mul(sun).mul(0.95);
+  m.colorNode = vec4(col, 1);
+  const nTex = mix(mix(texture(mud.normalMap, p.mul(0.44)).xy, texture(rock.normalMap, p.mul(0.52)).xy, pebbled), texture(grass.normalMap, p.mul(0.42)).xy, grown).mul(2).sub(1);
+  m.normalNode = normalize(cameraViewMatrix.mul(vec4(normalize(normalWorldGeometry.add(vec3(nTex.x, 0, nTex.y).mul(near.mul(0.9).add(0.12)))), 0)).xyz);
+  m.roughnessNode = mix(float(0.92), float(0.30), wet.mul(float(1).sub(grown)));
+  m.emissiveNode = col.mul(vec3(dayUniforms.sunColor)).mul(caustic).add(col.mul(lampLight(positionWorld, vec3(0, 1, 0))));
+  return m;
 }
 
 export function groundMaterial(course) {
@@ -40,14 +82,8 @@ export function groundMaterial(course) {
     const c = courseCoords(p).toVar();
     const d = abs(c.x).toVar();
 
-    // --- grass: photographed turf re-graded to living green, broken by dry patches
-    const g1 = texture(grass.map, p.mul(0.42)).rgb, g2 = texture(grass.map, p.yx.mul(0.131)).rgb;
-    const turf = mix(g2, g1, near.mul(0.6).add(0.2));
-    const lum = dot(turf, vec3(0.3, 0.55, 0.15)).toVar();
-    const lush = mix(vec3(0.25, 0.42, 0.075), vec3(0.40, 0.52, 0.12), smoothstep(0.25, 0.8, macro.r));
-    const dry = vec3(0.70, 0.62, 0.30);
-    const green = mix(lush, dry, smoothstep(0.58, 0.86, macro.g.mul(0.65).add(meso.r.mul(0.35))).mul(0.55));
-    const grassCol = green.mul(lum.mul(2.6).add(0.10)).mul(meso.g.mul(0.5).add(0.75));
+    // --- grass
+    const grassCol = turfColour(grass, p, near, macro, meso);
 
     // --- dirt: compacted racing line, loose clods thrown to the verges
     const along = vec2(c.y.mul(0.028), c.x.mul(0.55));
@@ -139,7 +175,10 @@ export function createGrass({ course, terrain, count = 26000, half = 30 }) {
     const away = length(p.sub(centre)).div(half);
     const c = courseCoords(p);
     const ragged = meso.a.sub(0.5).mul(1.6).add(sd.z.sub(0.5).mul(1.1));
-    const offCourse = smoothstep(4.95, 6.1, abs(c.x).add(ragged));
+    // Beside the dirt it grows on both sides; round the lake, only ashore and on the island.
+    const isle = length(p.sub(course.island.xy).div(course.island.zw));
+    const ashore = max(smoothstep(6.1, 7.1, c.x.add(ragged.mul(0.55))), smoothstep(0.86, 0.72, isle.add(ragged.mul(0.05))));
+    const offCourse = mix(smoothstep(4.95, 6.1, abs(c.x).add(ragged)), ashore, course.lake);
     const wander = sin(p.y.negate().sub(road.z0).mul(0.05)).mul(5).add(sin(p.y.negate().sub(road.z0).mul(0.016).add(2)).mul(8));
     const offRoad = max(smoothstep(1.3, 2.2, abs(p.x.sub(wander)).add(ragged.mul(0.4))), step(road.z0.negate().add(1.5), p.y));
     const offPond = smoothstep(1.16, 1.36, length(p.sub(course.pond.xy).div(course.pond.zw)).add(ragged.mul(0.06)));

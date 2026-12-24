@@ -9,7 +9,7 @@ import { pbr } from './engine/textures.js';
 const P = new URLSearchParams(location.search);
 const num = (k, d) => (P.has(k) ? Number(P.get(k)) : d);
 const engine = await createEngine({ trackTimestamp: P.has('gpu') });
-const course = P.has('course') ? (await import('./world/dirt-world.js')).createDirtWorld({ trackScale: num('course', 1), renderer: engine.renderer, hour: num('time', localHour()) }) : null;
+const course = P.has('course') ? (await import('./world/course.js')).createCourse({ trackScale: num('course', 1), raceType: P.has('lake') ? 'lake' : 'mobu', renderer: engine.renderer, hour: num('time', localHour()) }) : null;
 const scene = course ? course.scene : new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(num('fov', 35), innerWidth / innerHeight, 0.1, 2000);
 const day = course ? course.day : createDaylight(scene, engine.renderer);
@@ -29,7 +29,7 @@ if (P.has('module')) {
     const r = await mod.LAB[name]();
     const item = r.isObject3D ? { group: r } : r;
     item.group.position.x += (i - (names.length - 1) / 2) * gap;
-    scene.add(item.group); items.push(item);
+    scene.add(item.group); items.push(item); if (P.has('lake')) item.group.position.z += num('z', 0);
   }
   document.querySelector('#bar').textContent = `${names.join(', ')} · ${Object.keys(mod.LAB).join(' ')}`;
 }
@@ -53,4 +53,4 @@ engine.renderer.setAnimationLoop((ms) => {
   window.__frames = ++frames;
   if (P.has('gpu') && frames % 10 === 0) engine.renderer.resolveTimestampsAsync('render').then((v) => { if (frames > 60) (window.__gpu ??= []).push(engine.renderer.info.render.timestamp); });
 });
-window.__lab = { engine, scene, camera, day, THREE, stats: () => ({ draws: engine.renderer.info.render.drawCalls, tris: engine.renderer.info.render.triangles, frames }) };
+window.__lab = { engine, course, scene, camera, day, THREE, stats: () => ({ draws: engine.renderer.info.render.drawCalls, tris: engine.renderer.info.render.triangles, frames }) };

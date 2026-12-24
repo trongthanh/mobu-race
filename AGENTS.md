@@ -17,7 +17,9 @@ PLAN.md for the original brief.
 - `node tests/mobu-check.mjs` — headless mobu rig invariants from `ref/MOBU.md` §10
   (grin/head ratios, grounded feet, ~3.75 canonical height, garment shells, pose
   finiteness). Run it after touching `rig.js` / `mobu.js` / `costumes.js`.
-- `node tests/daylight-check.mjs` — sun position by hour, deterministic dirt-course layout.
+- `node tests/daylight-check.mjs` — sun position by hour, deterministic course layouts, lake depth.
+- `node tests/crowd-check.mjs` — distant versions keep outline and pose, shadow stand-ins fit,
+  tags never overlap, the governor lowers resolution only when that buys speed.
 - `node tests/moon-check.mjs` — seeded lantern shapes, carry poses, ground clearance,
   disposal and fixed lighting budget for the `/moon` Mid-Autumn edition.
 - `node tests/scenery-check.mjs` — track-facing house facades in both editions;
@@ -68,19 +70,30 @@ Cloudflare build triggered by Git.
 - `public/js/rig.js` — canonical mobu measurements, egg-profile math (`radiusAt(y)`),
   memoised materials. Ported from `ref/MOBU.md` — keep the relationship invariants there
   intact (`HIP_R > HEAD_R`, `LIP_R = 1.1 × HEAD_R`, `DY ≈ 0.60 × R`).
-- `public/js/mobu-sculpt.js` / `mobu-mouth.js` — his body as ONE skinned surface (signed
-  distance field → mesh, bones, weights, face morphs) and the lips/tongue with 8 morphs.
+- `scripts/bake-mobu.mjs` — rebuilds `ref/optimized-model-10-6k.glb` offline into the clean,
+  mirror-symmetric `public/assets/models/mobu.glb` the game loads. Never edit or replace that
+  file by hand; re-run the script. The source GLB is git-ignored.
+- `public/js/mobu-landmarks.js` — face, waist and arm positions shared by the game and the bake
+  (re-bake after changing them).
+- `public/js/mobu-model.js` — his body from the baked model: cuts the mouth open, adds bones
+  and face shapes, builds the shorts and tufts, `FIT` for clothes.
 - `public/js/mobu.js` — mobu rig + pose/expression engine (`EXPRESSIONS`), watcher
   avatars, name sprites, `disposeRig`. Racers are built in canonical units (3.75 tall)
   and scaled by `MOBU_SCALE` as ONE unit.
 - `public/js/costumes.js` — mix-and-match wardrobe: pants / top / head / face slots,
   each `[itemId, paletteIndex]`; `applyCostume`, `randomCostume`, seed-based outfits.
+- `public/js/duck-boat.js` — Lake Derby craft. Racers are always Mobu riding a duck-shaped
+  pedal boat, never live ducks. Group origin = waterline; the seed picks the livery.
+- `public/js/crowd.js` — fields of 20+: the processor runs out before the GPU, so draws per
+  racer are what to save. Racers expose `setFar(on)` and `shadowParts()`; a new part of a
+  racer must appear in both. Fewer pixels do not help here, and the governor knows it.
 - `public/js/confetti.js` — winner celebration (dependency-free canvas).
 - `public/js/engine/` — WebGPU renderer: `pipeline.js` (quality tiers, SSGI/GTAO, temporal
   upscaling, governor), `daylight.js` (sun/moon/sky/exposure from the hour), `tsl.js`
   (shared shader helpers), `upscaler.js` (patched three.js TAAU), `bake.js`, `textures.js`.
-- `public/js/world/` — the photoreal dirt course. Used for the ordinary Mobu course on
-  WebGPU only; `environment.js` still builds Lake, Moon and the WebGL2 fallback. Both must
+- `public/js/world/` — the photoreal valley, with the dirt track and the lake as two layouts of
+  one scene (`course.js`; water in `water.js`, quay and boats in `lakeside.js`). WebGPU
+  only; `environment.js` still builds the Moon edition and the WebGL2 fallback. Both must
   agree on `lanePoint`. Swaying vertices go through `displaced()`, dust/glows through
   `ghostly()` and name tags through `tagged()`, or the upscaler smears them. The course lives as long as the page:
   `relayout()` swaps only length-dependent geometry and `prepare()` builds it between frames.

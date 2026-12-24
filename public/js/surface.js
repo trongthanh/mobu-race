@@ -2,15 +2,19 @@
 // same waves and clock. Cosmetic motion never changes authoritative progress.
 import * as THREE from 'three';
 
-export function waterAt(x, z, t) {
-  const a = x * 0.62 + z * 0.28 - t * 1.65;
-  const b = x * -0.34 + z * 0.81 - t * 1.2;
-  const c = x * 1.7 + z * 1.1 - t * 2.4;
-  return {
-    height: 0.16 + 0.025 * Math.sin(a) + 0.016 * Math.sin(b) + 0.006 * Math.sin(c),
-    dx: 0.0155 * Math.cos(a) - 0.00544 * Math.cos(b) + 0.0102 * Math.cos(c),
-    dz: 0.007 * Math.cos(a) + 0.01296 * Math.cos(b) + 0.0066 * Math.cos(c),
-  };
+/** Travelling waves: [x wavenumber, z wavenumber, angular speed, amplitude].
+ *  The photoreal lake evaluates the same table on the GPU. */
+export const WAVES = [[0.62, 0.28, 1.65, 0.025], [-0.34, 0.81, 1.2, 0.016], [1.7, 1.1, 2.4, 0.006]];
+/** Mean height of the stylised lake, which lies on top of its valley floor. */
+export const WATER_LEVEL = 0.16;
+
+export function waterAt(x, z, t, level = WATER_LEVEL) {
+  let height = level, dx = 0, dz = 0;
+  for (const [kx, kz, speed, amp] of WAVES) {
+    const a = x * kx + z * kz - t * speed, slope = amp * Math.cos(a);
+    height += amp * Math.sin(a); dx += slope * kx; dz += slope * kz;
+  }
+  return { height, dx, dz };
 }
 
 export function createLakeGeometry(a, b) {

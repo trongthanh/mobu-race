@@ -70,7 +70,7 @@ export const ARM_OUT_ROT = 1.60; // rad from straight down: arms rest out, level
 // ---------------------------------------------------------------- the grin
 // Section half-heights = DY + R; both halves round into END_R at the cheeks.
 // The old tube-offset ratio is retained for garment neckline compatibility;
-// the actual closed, grooved surface now lives in mobu-mouth.js.
+// the actual lips are the product model's own (mobu-model.js).
 export const LIP_Y = 2.21;       // the crease line's height at the centre
 export const LIP_SCALE = 0.88;   // whole sculpt, anchored at the face attachment
 export const LIP_R = HEAD_R * 1.1; // unscaled width reference for construction

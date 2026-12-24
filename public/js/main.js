@@ -1,12 +1,13 @@
 import * as THREE from 'three';
 import { createWorld } from './environment.js';
-import { createDirtWorld } from './world/dirt-world.js';
-import { mobuSkinGeometry } from './mobu-sculpt.js';
+import { createCourse } from './world/course.js';
+import { mobuModel } from './mobu-model.js';
 import { createEngine, createGovernor, QUALITIES } from './engine/pipeline.js';
 import { localHour, dayUniforms } from './engine/daylight.js';
 import { lampField } from './engine/tsl.js';
 import { createMobu, createWatcher, makeNameSprite, disposeRig, MOBU_SPRITE_Y } from './mobu.js';
-import { createDuck } from './duck.js';
+import { createDuckBoat } from './duck-boat.js';
+import { createCrowd } from './crowd.js';
 import { createSurfaceTrail } from './surface.js';
 import { costumeFromSeed, costumeSeedFromText } from './costumes.js';
 import { createConfetti } from './confetti.js';
@@ -92,6 +93,7 @@ const engine = await createEngine();
 const { renderer } = engine;
 const photorealCourse = engine.isWebGPU && !isMoonRace;
 const governor = createGovernor(engine);
+const crowd = createCrowd();
 
 // ---------- View preferences (this screen only; never synced) ----------
 const query = new URLSearchParams(location.search);
@@ -126,12 +128,12 @@ function scaleForTime(timeSec) {
 }
 function buildWorld(timeSec, raceType) {
   const trackScale = scaleForTime(timeSec);
-  const photoreal = photorealCourse && raceType === 'mobu';
+  const photoreal = photorealCourse;
   let next;
-  if (photoreal && dirtWorld) {
-    next = dirtWorld; next.relayout(trackScale);
+  if (photoreal && valley) {
+    next = valley; next.relayout(trackScale, raceType);
     if (world !== next) next.setHour(currentHour(), { force: true });
-  } else if (photoreal) next = dirtWorld = createDirtWorld({ trackScale, renderer, hour: currentHour() });
+  } else if (photoreal) next = valley = createCourse({ trackScale, raceType, renderer, hour: currentHour() });
   else {
     // The stylised worlds are always lit; make sure no lamplight leaks in.
     lampField.on.value = 0; dayUniforms.night.value = 0;
@@ -142,7 +144,7 @@ function buildWorld(timeSec, raceType) {
   $('viewRow').classList.toggle('hidden', !photoreal);
   return next;
 }
-let dirtWorld = null, world = null; // the dirt course lives as long as the page
+let valley = null, world = null; // the photoreal valley lives as long as the page
 world = buildWorld(30, 'mobu');
 let scene = world.scene;
 
@@ -151,7 +153,7 @@ function rebuildWorld(timeSec, raceType = state.setup.raceType) {
   if (world.key === `${raceType}:${scaleForTime(timeSec)}`) { renderWatchers(); return; }
   const oldScene = scene, oldWorld = world;
   const next = buildWorld(timeSec, raceType);
-  if (next === oldWorld) { renderWatchers(); return; } // same course, new length
+  if (next === oldWorld) { renderWatchers(); return; } // same valley, new course
   world = next;
   scene = next.scene;
   engine.setScene(scene, camera, { photoreal: Boolean(next.photoreal) });
@@ -164,7 +166,7 @@ function rebuildWorld(timeSec, raceType = state.setup.raceType) {
     state.watchers.delete(id);
   }
   renderWatchers();
-  if (oldWorld === dirtWorld) return; // kept, compiled, for the next dirt race
+  if (oldWorld === valley) return; // kept, compiled, for the next race
   oldWorld.dispose?.();
   disposeRig(oldScene);
   oldScene.traverse((o) => { if (o.isLight && o.shadow) o.shadow.dispose(); });
@@ -177,10 +179,10 @@ function prepareCourse() {
   clearTimeout(courseTimer);
   courseTimer = setTimeout(async () => {
     const { timeSec, raceType } = state.setup;
-    if (raceType === 'mobu' && state.setup.names?.length >= SIMPLE_SHADOW_RACER_COUNT) mobuSkinGeometry(1); // the big-field sculpt
-    if (raceType !== 'mobu' || world !== dirtWorld || !dirtWorld) return;
-    const ready = await dirtWorld.prepare(scaleForTime(timeSec));
-    if (ready && state.raceState === 'idle' && !state.racers.length && world === dirtWorld && state.setup.timeSec === timeSec && state.setup.raceType === raceType) rebuildWorld(timeSec, raceType);
+    if (state.setup.names?.length >= SIMPLE_SHADOW_RACER_COUNT) mobuModel(1); // the big-field body
+    if (!valley || world !== valley) return;
+    const ready = await valley.prepare(scaleForTime(timeSec), raceType);
+    if (ready && state.raceState === 'idle' && !state.racers.length && world === valley && state.setup.timeSec === timeSec && state.setup.raceType === raceType) rebuildWorld(timeSec, raceType);
   }, 200);
 }
 
@@ -274,7 +276,7 @@ function handle(msg) {
       state.raceState = msg.state === 'countdown' ? 'counting' : msg.state;
       state.setup = msg.setup;
       raceAudio.setPhase(state.raceState, state.setup.raceType);
-      if (state.raceState === 'idle' && state.setup.raceType === 'mobu' && world === dirtWorld) prepareCourse();
+      if (state.raceState === 'idle' && valley) prepareCourse();
       else rebuildWorld(state.setup.timeSec, state.setup.raceType);
       refreshSetupUI();
       refreshUserList();
@@ -308,7 +310,7 @@ function handle(msg) {
     case 'setup_updated': {
       const raceTypeChanged = state.setup.raceType !== msg.setup.raceType;
       state.setup = msg.setup;
-      if (raceTypeChanged && state.raceState === 'idle' && !state.racers.length) {
+      if (raceTypeChanged && !valley && state.raceState === 'idle' && !state.racers.length) {
         rebuildWorld(state.setup.timeSec, state.setup.raceType);
       } else if (state.raceState === 'idle') prepareCourse();
       refreshSetupUI();
@@ -823,6 +825,7 @@ function placeWatcher(w, index, total) {
 const SEP_LONG = 1.4;  // minimum gap along the track (m)
 const SEP_LAT = 1.1;   // minimum gap sideways (m)
 const BAND_MAX = 3.3;  // lateral limit that keeps racers on the dirt
+const BOAT_LONG = 2.3; // …and between pedal boats
 const sepPushes = [];
 
 // Step 1 of the setup: the ring is rebuilt for the chosen duration and the
@@ -852,12 +855,8 @@ function makeSimpleGroundShadow(group, raceType) {
   shadow.renderOrder = 1;
   shadow.castShadow = false;
   shadow.receiveShadow = false;
-  // Duck groups are scaled as a whole, so compensate to keep the water shadow
-  // close to the same visible footprint as a Mobu's dirt shadow.
-  shadow.scale.set(raceType === 'lake' ? 1.35 : 0.9, raceType === 'lake' ? 0.72 : 0.45, 1);
-  // Ducks scale their outer group, so convert the desired 0.332m lift from
-  // the group's origin (waterline + 0.012m) into local coordinates.
-  shadow.position.y = raceType === 'lake' ? 0.332 / group.scale.y : MOBU_SHADOW_WORLD_Y - group.position.y;
+  shadow.scale.set(raceType === 'lake' ? 0.62 : 0.9, raceType === 'lake' ? 1.05 : 0.45, 1);
+  shadow.position.y = raceType === 'lake' ? 0.012 : MOBU_SHADOW_WORLD_Y - group.position.y;
   group.add(shadow);
   return shadow;
 }
@@ -865,10 +864,9 @@ function makeSimpleGroundShadow(group, raceType) {
 function syncSimpleGroundShadow(racer) {
   if (!racer.simpleShadow) return;
   // Mobus hop above the raised dirt track, but their shadow stays just above
-  // its y=0.05 surface. Ducks place their outer group 0.32m below waterline,
-  // so account for scale to put the ellipse 0.012m above the waves.
+  // its y=0.05 surface. A pedal boat's origin is its waterline.
   racer.simpleShadow.position.y = racer.raceType === 'lake'
-    ? 0.332 / racer.group.scale.y
+    ? 0.012
     : MOBU_SHADOW_WORLD_Y - racer.group.position.y;
 }
 
@@ -886,12 +884,12 @@ function buildRaceScene(msg) {
   camFocusTargetId = null; // re-aim the camera at the new pack without gliding
   state.timeSec = msg.timeSec;
   for (const r of msg.racers) {
-    // Every racer gets one server seed. On land it chooses a mobu wardrobe;
-    // on the lake it picks a duck colour plus a tiny regatta costume.
+    // Every racer gets one server seed. It chooses his wardrobe on both courses,
+    // and on the lake the livery of his duck pedal boat too.
     const seed = Number.isFinite(r.costumeSeed)
       ? r.costumeSeed >>> 0
       : costumeSeedFromText(r.id + '|' + r.name);
-    const character = raceType === 'lake' ? createDuck({ seed })
+    const character = raceType === 'lake' ? createDuckBoat({ seed, lod: largeField ? 1 : 0, costume: costumeFromSeed(seed), waterLevel: world.waterLevel })
       : createMobu({ lod: largeField ? 1 : 0, costume: costumeFromSeed(seed), ...(isMoonRace ? { lanternSeed: seed } : {}) });
     const { group, animate } = character;
     if (useSimpleShadows) {
@@ -900,16 +898,16 @@ function buildRaceScene(msg) {
       });
     }
     const sprite = makeNameSprite(r.name, { height: 0.45 });
-    sprite.position.y = raceType === 'lake' ? 2.3 : MOBU_SPRITE_Y + 0.25;
+    sprite.position.y = raceType === 'lake' ? 1.95 : MOBU_SPRITE_Y + 0.25;
     group.add(sprite);
     const lateral = Math.max(-3.3, Math.min(3.3, r.slot ? r.slot.lateral : 0));
-    const startFrac = startFraction(r.slot ? r.slot.behind : 1);
+    const startFrac = startFraction(gridMetres(r.slot ? r.slot.behind : 1, raceType));
     const pos = world.lanePoint(-startFrac, lateral);
     group.position.copy(pos);
     character.setHeading(facingAt(-startFrac, lateral));
     scene.add(group);
     state.racers.push({
-      ...r, group, animate, setHeading: character.setHeading,
+      ...r, group, animate, character, sprite, setHeading: character.setHeading,
       setCelebrating: character.setCelebrating,
       lateral, startFrac, raceType,
       simpleShadow: useSimpleShadows ? makeSimpleGroundShadow(group, raceType) : null,
@@ -920,6 +918,8 @@ function buildRaceScene(msg) {
       progress: 0, finished: false, finishElapsed: null,
     });
   }
+
+  if (largeField) crowd.set(scene, state.racers, { shadows: Boolean(world.photoreal) });
 
   // The first five slots form the front row. Pick its central racer rather
   // than relying on roster order, which made ready-state close cameras feel
@@ -940,6 +940,10 @@ function buildRaceScene(msg) {
     chaseId: frontMiddle?.id ?? null,
   };
 }
+
+// A pedal boat is half as long again as the server's grid rows are deep, so the
+// lake spreads the same slots out: bows short of the line, sterns clear of bows.
+const gridMetres = (behind, raceType) => (raceType === 'lake' ? 1.45 + (behind - 0.75) * 1.6 : behind);
 
 // Plan progress 0 is the start line; racers begin `behind` meters before it.
 function startFraction(behindMeters) {
@@ -1043,6 +1047,7 @@ function startRace(msg, elapsedOffset = 0) {
 }
 
 function clearRaceScene() {
+  crowd.set(scene, [], { shadows: false });
   for (const r of state.racers) {
     scene.remove(r.group);
     r.trail.dispose();
@@ -1051,6 +1056,7 @@ function clearRaceScene() {
   state.racers = [];
   state.plan = null;
   state.leaderId = null;
+  state.leaderIds = [];
   state.winnerId = null;
   state.cameraTargets = { frontId: null, chaseId: null };
   clearLeaderboardRows();
@@ -1152,6 +1158,7 @@ function updateLeaderboard(finalResults = null) {
       return String(a.id).localeCompare(String(b.id));
     });
   }
+  state.leaderIds = standings.slice(0, 3).map((r) => r.id); // they always wear a name tag
   const rows = standings.slice(0, LEADERBOARD_LIMIT);
   const nextIds = new Set(rows.map((r) => r.id));
 
@@ -1421,7 +1428,7 @@ function tick(timestamp) {
   requestAnimationFrame(tick);
   timer.update(timestamp);
   const dt = timer.getDelta();
-  const now = timer.getElapsed();
+  const now = timer.getElapsed(), began = performance.now();
 
   // Watchers: idle sway on a normal day, arms-up cheering once a race is on
   const cheering =
@@ -1482,7 +1489,7 @@ function tick(timestamp) {
     // Anti-overlap: nudge crowd-mates apart sideways, then let everyone
     // relax back toward their own line once the way is clear.
     const n = state.racers.length;
-    const trackLen = world.track.length;
+    const trackLen = world.track.length, sepLong = state.racers[0]?.raceType === 'lake' ? BOAT_LONG : SEP_LONG;
     sepPushes.length = n;
     sepPushes.fill(0);
     for (let i = 0; i < n; i++) {
@@ -1490,7 +1497,7 @@ function tick(timestamp) {
       for (let j = i + 1; j < n; j++) {
         const b = state.racers[j];
         const dz = (a.dispP - b.dispP) * trackLen;
-        if (dz > SEP_LONG || dz < -SEP_LONG) continue;
+        if (dz > sepLong || dz < -sepLong) continue;
         const dLat = a.sepLat - b.sepLat;
         const overlap = SEP_LAT - Math.abs(dLat);
         if (overlap <= 0) continue;
@@ -1555,6 +1562,7 @@ function tick(timestamp) {
     // Paddock / on the line: spawned racers idle in place behind the start line.
     for (const r of state.racers) {
       r.animate(now, 0, { phase: r.phase, ready: state.raceState === 'counting' });
+      if (r.raceType === 'lake') r.trail.update(now, r.group.position, facingAt(-r.startFrac, r.lateral), 0); // rings round a waiting boat
       syncSimpleGroundShadow(r);
     }
     el.timer.textContent = `${state.timeSec.toFixed(2)}s`;
@@ -1562,12 +1570,13 @@ function tick(timestamp) {
 
   raceAudio.update(state.racers);
   updateCamera(dt);
+  crowd.update(now, dt, camera, window.innerWidth, window.innerHeight, racing ? state.leaderIds ?? [] : []);
   // Waiting in the paddock is not worth a hot laptop: draw every other frame
   // until something is actually happening.
   idleSkip = state.raceState === 'idle' && !dragging && dt < 0.025 && !idleSkip;
   if (idleSkip) return;
   engine.render();
-  if (world.photoreal && state.raceState !== 'idle') governor.update(dt);
+  if (world.photoreal && state.raceState !== 'idle') governor.update(dt, (performance.now() - began) / 1000);
 }
 
 // If the page loads when a race is already running (late joiner), welcome.state

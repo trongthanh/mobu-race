@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { LANTERN_SHAPES, lanternSpecFromSeed, createLantern } from '../public/js/lanterns.js';
 import { createMobu, disposeRig } from '../public/js/mobu.js';
-import { createDuck } from '../public/js/duck.js';
+import { createDuckBoat } from '../public/js/duck-boat.js';
 import { costumeFromSeed } from '../public/js/costumes.js';
 import { addFestivalLights } from '../public/js/moon-festival.js';
 
@@ -72,9 +72,9 @@ assert.deepEqual(lanternSpecFromSeed(-1), lanternSpecFromSeed(0xffffffff));
 const ordinary = createMobu();
 assert.equal(ordinary.group.getObjectByName('lantern-carrier'), undefined, 'ordinary Mobus stay unchanged');
 disposeRig(ordinary.group);
-const duck = createDuck({ seed: 123 });
-assert.equal(duck.group.getObjectByName('lantern-carrier'), undefined, 'ducks never carry Mobu lanterns');
-disposeRig(duck.group);
+const boat = createDuckBoat({ seed: 123, costume: costumeFromSeed(123) });
+assert.equal(boat.group.getObjectByName('lantern-carrier'), undefined, 'both hands are on the handlebars: no lantern afloat');
+disposeRig(boat.group);
 
 for (const seed of [0,1,2,3,4,5,6,7,8,9,10,0xffffffff]) {
   const mobu = createMobu({ lanternSeed: seed });

@@ -10,6 +10,8 @@ dist/
 .dev.vars.*
 
 *.glb
+# Mobu's body: the game cannot start without it
+!public/assets/models/mobu.glb
 bin/
 main
 .env

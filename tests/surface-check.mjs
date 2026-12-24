@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { waterAt, createLakeGeometry, createSurfaceTrail } from '../public/js/surface.js';
-import { createDuck } from '../public/js/duck.js';
-import { DUCK_OUTFITS, duckCostumeFromSeed } from '../public/js/duck-costumes.js';
+import { createDuckBoat, LIVERIES } from '../public/js/duck-boat.js';
+import { LAKE_LEVEL } from '../public/js/world/water.js';
 import { createMobu, disposeRig } from '../public/js/mobu.js';
 import { costumeFromSeed, COSTUME_LOOKS, normalizeCostume } from '../public/js/costumes.js';
 
@@ -22,26 +22,29 @@ for (let i = 0; i < index.count; i += 3) {
   assert.ok(b.sub(a).cross(c.sub(a)).z >= -1e-7, 'lake front faces point up after rotation');
 }
 geometry.dispose();
-const themes = new Set();
-for (let seed = 0; seed < 256; seed++) {
-  const spec = duckCostumeFromSeed(seed);
-  assert.deepEqual(spec, duckCostumeFromSeed(seed)); themes.add(spec.theme);
-  assert.deepEqual(normalizeCostume(costumeFromSeed(seed)), costumeFromSeed(seed));
-}
-assert.equal(themes.size, DUCK_OUTFITS.length);
+for (let seed = 0; seed < 256; seed++) assert.deepEqual(normalizeCostume(costumeFromSeed(seed)), costumeFromSeed(seed));
 assert.ok(COSTUME_LOOKS.length >= 8);
-for (const theme of themes) {
-  let seed = 0; while (duckCostumeFromSeed(seed).theme !== theme) seed++;
-  const duck = createDuck({ seed });
-  assert.ok(duck.group.getObjectByName(`duck-outfit-${theme}`));
-  for (const speed of [0, 0.3, 1]) for (const t of [0, 0.3, 2, 30]) {
-    duck.group.position.set(8, 0, 12); duck.setHeading(1.2); duck.setCelebrating(true);
-    duck.animate(t, speed, { distance: t * 4, acceleration: 2, turn: 0.1 });
-    assert.ok(Math.abs(duck.group.position.y - (waterAt(8, 12, t).height - 0.32)) < 1e-9);
-    duck.group.updateMatrixWorld(true);
-    duck.group.traverse(o => assert.ok(o.matrixWorld.elements.every(Number.isFinite)));
+assert.equal(LIVERIES.length, 8);
+// The Lake Derby: Mobu, in his own clothes, riding a duck-shaped pedal boat.
+{
+  const paint = (boat) => boat.rig.mesh.geometry.attributes.color.array, at = new THREE.Vector3();
+  for (const [seed, level, lod] of [[0, LAKE_LEVEL, 0], [7, LAKE_LEVEL, 1], [1234567, undefined, 1]]) {
+    const costume = costumeFromSeed(seed), boat = createDuckBoat({ seed, lod, costume, waterLevel: level }), twin = createDuckBoat({ seed, lod, costume, waterLevel: level });
+    assert.deepEqual(paint(boat), paint(twin), 'a seed always paints the same boat, for every viewer'); disposeRig(twin.group);
+    let mobus = 0; boat.group.traverse((o) => { mobus += o === boat.rider.group ? 1 : 0; });
+    assert.equal(mobus, 1, 'Mobu is aboard');
+    assert.ok(boat.rider.rig.parts.handR && boat.rider.rig.parts.handL, 'with hands for the handlebars');
+    for (const speed of [0, 0.3, 1]) for (const t of [0, 0.3, 2, 30]) {
+      boat.group.position.set(8, 0, 12); boat.setHeading(1.2); boat.setCelebrating(t === 30);
+      boat.animate(t, speed, { distance: t * 4, acceleration: 2, turn: 0.1 });
+      assert.ok(Math.abs(boat.group.position.y - waterAt(8, 12, t, level).height) < 1e-9, 'the waterline rides the wave');
+      boat.group.updateMatrixWorld(true);
+      boat.group.traverse((o) => assert.ok(o.matrixWorld.elements.every(Number.isFinite)));
+      boat.rider.group.getWorldPosition(at);
+      assert.ok(Math.hypot(at.x - 8, at.z - 12) < 0.4 && at.y > boat.group.position.y, 'he stays in his seat, above the water');
+    }
+    disposeRig(boat.group);
   }
-  disposeRig(duck.group);
 }
 const mobu = createMobu({ lod: 1 });
 const lowest = [];
@@ -66,4 +69,4 @@ for (const lake of [false, true]) {
   trail.dispose(); assert.equal(scene.children.length, 0);
 }
 disposeRig(mobu.group);
-console.log('PASS: shared wave normals, buoyancy, 8 duck outfits, seeded mobu looks, planted feet, bounded trails');
+console.log('PASS: shared wave normals, buoyancy, Mobu aboard his duck pedal boat, seeded looks and liveries, planted feet, bounded trails');

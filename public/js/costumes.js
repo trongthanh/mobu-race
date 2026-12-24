@@ -1,7 +1,7 @@
 // Mobu wardrobe — mix-and-match costumes built as SHELLS on the rig surface.
 // Rules carried over from ref/MOBU.md §8:
 //   - a garment is a shell on the body's own surface: at every angle θ and
-//     height y its radius is radiusAt(y) + gap, so it follows the egg;
+//     height y its radius is fitAt(y) + gap, so it follows the egg;
 //   - nothing may cross LIP_FLOOR across the grin's angular span;
 //   - no high edge (collar) may come forward of the mobu's sides.
 // A costume spec is plain JSON, one [itemId, paletteIndex] pair per slot:
@@ -9,7 +9,7 @@
 import * as THREE from 'three';
 import { boxingLeg, boxingPatchPoint } from './mobu-shorts.js';
 import {
-  sharedMat, lathe, radiusAt, surfacePoint, tubeBetween,
+  sharedMat, lathe, radiusAt, tubeBetween,
   HEAD_Y, HEAD_R, EYE_X, EYE_Y, LEG_X, MOBU_PALETTE,
   LIP_Y, LIP_THETA, LIP_CURL, LIP_LOW_DY, LIP_FUSE,
 } from './rig.js';
@@ -28,6 +28,13 @@ export const DEFAULT_COSTUME = {
   head: ['none', 0],
   face: ['none', 0],
 };
+
+// The body being dressed. A rig may bring its own measurements (`rig.fit`, see
+// FIT in mobu-model.js); without them garments follow the canonical egg.
+const EGG = { radius: radiusAt, headY: HEAD_Y, headR: HEAD_R, eyeX: EYE_X, eyeY: EYE_Y, legZ: 1, sleeve: null, shorts: null };
+let fit = EGG, tucked = false; // tucked: a closed top hides the drawstring
+const fitAt = (y, th = 0) => fit.radius(y, th);
+const onBody = (y, th, off = 0) => { const r = fitAt(y, th) + off; return new THREE.Vector3(r * Math.sin(th), y, r * Math.cos(th)); };
 
 function shade(hex, f) {
   return new THREE.Color(hex).multiplyScalar(f).getHex();
@@ -59,7 +66,7 @@ function shell({
     for (let j = 0; j <= cols; j++) {
       const th = a0 + (a1 - a0) * (j / cols);
       const yc = Math.max(Math.min(y, topAt(th)), hemAt(th));
-      const r = Math.max(minRAt(v), radiusAt(yc) + gap + flare * v);
+      const r = Math.max(minRAt(v), fitAt(yc, th) + gap + flare * v);
       pos.push(r * Math.sin(th), yc, r * Math.cos(th));
     }
   }
@@ -81,7 +88,18 @@ function shell({
 function drawstring(y) {
   const g = new THREE.Group();
   const ink = sharedMat(MOBU_PALETTE.ink, { roughness: 0.6 });
-  const r = radiusAt(y) + 0.105;
+  if (fit.shorts) { // a soft bow: two drooping loops, two tails and a knot
+    const z = fitAt(1.2) + 0.075;
+    const cord = (points, w) => g.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points.map((p) => new THREE.Vector3(...p))), 14, w, 7), ink));
+    for (const s of [-1, 1]) {
+      cord([[0, 1.215, z], [s * 0.08, 1.235, z + 0.03], [s * 0.17, 1.185, z + 0.025], [s * 0.2, 1.115, z - 0.005], [s * 0.13, 1.135, z + 0.015], [0, 1.205, z + 0.01]], 0.027);
+      cord([[0, 1.21, z], [s * 0.04, 1.14, z + 0.03], [s * 0.065, 1.05, z - 0.01]], 0.028);
+    }
+    const knot = new THREE.Mesh(new THREE.SphereGeometry(0.05, 12, 8), ink);
+    knot.position.set(0, 1.212, z + 0.02); g.add(knot);
+    return g;
+  }
+  const r = fitAt(y) + 0.105;
   for (const sx of [-1, 1]) {
     const string_ = tubeBetween(
       new THREE.Vector3(sx * 0.05, y + 0.02, r),
@@ -95,9 +113,9 @@ function drawstring(y) {
 
 /** A rounded white blob decal with a tick inside, stuck to the shell.
  *  Built in a local frame where +Z faces outward, then glued to the surface. */
-function blobDecal(theta, y, tickColor, legSide = 0) {
+function blobDecal(theta, y, tickColor, legSide = 0, size = 1) {
   const g = new THREE.Group();
-  const blob = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 10), sharedMat(0xfffdf2, { roughness: 0.8 }));
+  const blob = new THREE.Mesh(new THREE.SphereGeometry(1, 28, 10).rotateX(Math.PI / 2), sharedMat(0xfffdf2, { roughness: 0.8 }));
   blob.scale.set(0.185, 0.205, 0.025);
   blob.castShadow = true;
   g.add(blob);
@@ -112,22 +130,28 @@ function blobDecal(theta, y, tickColor, legSide = 0) {
     g.add(cap);
   }
   // Project every patch/tick vertex onto the SAME tapered shorts shell. A
-  // rigid flat decal at radiusAt(centreY) sinks into the minimum-radius hem.
+  // rigid flat decal at fitAt(centreY) sinks into the minimum-radius hem.
   for (const mesh of g.children) {
     mesh.updateMatrix();
     const geometry = mesh.geometry.clone();
-    geometry.applyMatrix4(mesh.matrix);
+    geometry.applyMatrix4(mesh.matrix).scale(size, size, 1);
     const pos = geometry.attributes.position;
     const point = new THREE.Vector3();
     for (let i = 0; i < pos.count; i++) {
-      if (legSide) {
+      if (legSide && !fit.shorts) {
         boxingPatchPoint(legSide, theta, y, pos.getX(i), pos.getY(i), pos.getZ(i), point);
         pos.setXYZ(i, point.x, point.y, point.z);
         continue;
       }
       const yy = y + pos.getY(i);
+      if (fit !== EGG) { // stuck to the measured cloth, or to the top worn over it
+        const angle = theta + pos.getX(i) / fitAt(y, theta), r = fitAt(Math.max(yy, 0.64), angle) + (y > 1.3 ? 0.105 + pos.getZ(i) : 0.012 + pos.getZ(i) * 0.5);
+        const cut = yy < 0.625 ? 0.09 : 0; // whatever hangs below the hem folds in behind the cloth
+        pos.setXYZ(i, (r - cut) * Math.sin(angle), Math.max(yy, 0.62), (r - cut) * Math.cos(angle));
+        continue;
+      }
       const v = THREE.MathUtils.clamp((1.25 - yy) / (1.25 - 0.36), 0, 1);
-      const shellR = y > 1.3 ? radiusAt(yy) + 0.105 : Math.max(0.97 - 0.04 * v, radiusAt(yy) + 0.05);
+      const shellR = y > 1.3 ? fitAt(yy) + 0.105 : Math.max(0.97 - 0.04 * v, fitAt(yy) + 0.05);
       const angle = theta + pos.getX(i) / shellR;
       const r = shellR + 0.009 + pos.getZ(i);
       pos.setXYZ(i, r * Math.sin(angle), yy, r * Math.cos(angle));
@@ -165,7 +189,7 @@ function mergeGarment(group) {
   for (const geometry of disposable) geometry.dispose();
   const legs = group.children.filter(mesh => mesh.userData.trouserLeg);
   group.clear();
-  group.add(...legs);
+  if (legs.length) group.add(...legs);
   for (const [material, batch] of batches) {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(batch.positions, 3));
@@ -179,7 +203,34 @@ function mergeGarment(group) {
 }
 
 // ---------------------------------------------------------------- pants
+/** A rolled waistband that follows the measured waist and hides the seam. */
+function elastic(color) {
+  const roll = [[1.155, -0.02], [1.165, 0.035], [1.19, 0.06], [1.23, 0.066], [1.27, 0.058], [1.297, 0.03], [1.305, -0.02]];
+  const pos = [], idx = [], N = 48;
+  for (const [y, gap] of roll) for (let j = 0; j <= N; j++) {
+    const th = j / N * Math.PI * 2, r = (fitAt(1.2, th - 0.12) + fitAt(1.2, th) * 2 + fitAt(1.2, th + 0.12)) / 4 + gap;
+    pos.push(r * Math.sin(th), y, r * Math.cos(th));
+  }
+  for (let i = 0; i < roll.length - 1; i++) for (let j = 0; j < N; j++) { const a = i * (N + 1) + j, c = a + N + 1; idx.push(a, a + 1, c, a + 1, c + 1, c); }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setIndex(idx); geo.computeVertexNormals();
+  return new THREE.Mesh(geo, sharedMat(color));
+}
+
+/** The shorts he was modelled in, lifted off the product model. */
+function modelShorts(rig, color, ticks) {
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(fit.shorts(rig.lod).clone(), sharedMat(color)));
+  // The product's scattered ticks, mirrored so that he reads as symmetric.
+  if (ticks) for (const [angle, y] of [[0.47, 0.88], [0.93, 0.95], [1.34, 0.82], [1.77, 0.95], [2.20, 0.82], [2.68, 0.91]]) {
+    for (const side of [-1, 1]) g.add(blobDecal(side * angle, y, color, 0, 0.88)); // whole patches, clear of hem and waistband
+  }
+  if (!tucked) g.add(drawstring(1.2));
+  g.add(elastic(color));
+  return mergeGarment(g);
+}
 function classicShorts(rig, color) {
+  if (fit.shorts) return modelShorts(rig, color, true);
   const g = new THREE.Group();
   const main = sharedMat(color);
   const cuff = sharedMat(shade(color, 0.86), { side: THREE.DoubleSide });
@@ -196,10 +247,10 @@ function classicShorts(rig, color) {
 
 function boxingWaistband(color) {
   const profile = [
-    [radiusAt(1.12) + 0.057, 1.12], [radiusAt(1.14) + 0.078, 1.14],
-    [radiusAt(1.27) + 0.078, 1.27], [radiusAt(1.30) + 0.055, 1.30],
-    [radiusAt(1.30) + 0.036, 1.30], [radiusAt(1.12) + 0.036, 1.12],
-    [radiusAt(1.12) + 0.057, 1.12],
+    [fitAt(1.12) + 0.057, 1.12], [fitAt(1.14) + 0.078, 1.14],
+    [fitAt(1.27) + 0.078, 1.27], [fitAt(1.30) + 0.055, 1.30],
+    [fitAt(1.30) + 0.036, 1.30], [fitAt(1.12) + 0.036, 1.12],
+    [fitAt(1.12) + 0.057, 1.12],
   ];
   const mesh = new THREE.Mesh(lathe(profile, 48), sharedMat(color));
   mesh.castShadow = true;
@@ -207,6 +258,7 @@ function boxingWaistband(color) {
 }
 
 function plainShorts(rig, color) {
+  if (fit.shorts) return modelShorts(rig, color, false);
   const g = new THREE.Group();
   for (const side of [-1, 1]) {
     g.add(boxingLeg(side, sharedMat(color)));
@@ -220,19 +272,19 @@ function longPants(rig, color) {
   const g = new THREE.Group();
   g.add(shell({
     yTop: 1.25, yBot: 0.62,
-    gap: 0.05, minR: (v) => 0.97 - 0.03 * v, rows: 8, cols: 26, material: sharedMat(color),
+    gap: fit.shorts ? 0.02 : 0.05, minR: (v) => (fit.shorts ? 0 : 0.97 - 0.03 * v), rows: 8, cols: 26, material: sharedMat(color),
   }));
   const cuffMat = sharedMat(shade(color, 0.72));
   for (const sx of [-1, 1]) {
     // leg tubes wrap the LEG (x = ±LEG_X, r 0.38), not the egg — flagged so
     // the shell check measures them against the limb instead
     const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.44, 0.47, 0.32, 12), sharedMat(color));
-    leg.position.set(sx * LEG_X, 0.46, 0);
+    leg.position.set(sx * LEG_X, 0.46, 0); leg.scale.z = fit.legZ;
     leg.userData.limbWrap = LEG_X * sx;
     leg.castShadow = true;
     g.add(leg);
     const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.455, 0.455, 0.07, 12), cuffMat);
-    cuff.position.set(sx * LEG_X, 0.33, 0);
+    cuff.position.set(sx * LEG_X, 0.33, 0); cuff.scale.z = fit.legZ;
     cuff.userData.limbWrap = LEG_X * sx;
     cuff.castShadow = true;
     g.add(cuff);
@@ -290,10 +342,12 @@ function tankTop(rig, color) {
 /** A short sleeve tube around the arm's upper end. Parented to the ARM
  *  itself so it swings with every arm pose. */
 function addSleeve(rig, color, length = 0.3, rTop = 0.385, rBot = 0.42) {
+  let from = 0.01;
+  if (fit.sleeve) { length += fit.sleeve.length - 0.3; ({ from, top: rTop, bottom: rBot } = fit.sleeve); }
   const sleeve = new THREE.Mesh(
     new THREE.CylinderGeometry(rTop, rBot, length, 10),
     sharedMat(color, { side: THREE.DoubleSide }));
-  sleeve.position.y = -(0.01 + length / 2); // arm-local: over the shoulder cap
+  sleeve.position.y = -(from + length / 2); // arm-local: over the shoulder cap
   sleeve.castShadow = true;
   sleeve.userData.garment = 'top';
   for (const arm of [rig.parts.armL, rig.parts.armR]) arm.add(sleeve.clone());
@@ -330,7 +384,7 @@ function shirt(rig, color) {
   const ink = sharedMat(INK, { roughness: 0.6 });
   for (const y of [1.5, 1.28, 1.06]) {
     const btn = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 6), ink);
-    btn.position.copy(surfacePoint(y, 0, 0.16));
+    btn.position.copy(onBody(y, 0, 0.16));
     btn.castShadow = true;
     g.add(btn);
   }
@@ -371,7 +425,7 @@ function overalls(rig, color) {
   clothPatch(g, shade(color, 0.77), 1.46, 1.20, -0.23, 0.23, 0.15);
   for (const th of [-0.38, 0.38]) {
     const button = new THREE.Mesh(new THREE.SphereGeometry(0.052, 8, 6), sharedMat(0xf9d976));
-    button.position.copy(surfacePoint(1.58, th, 0.18)); g.add(button);
+    button.position.copy(onBody(1.58, th, 0.18)); g.add(button);
   }
   return g;
 }
@@ -398,7 +452,7 @@ function chefJacket(rig, color) {
   clothPatch(g, color, 1.13, 0.98);
   for (const th of [-0.24, 0.24]) for (const y of [1.35, 1.62]) {
     const button = new THREE.Mesh(new THREE.SphereGeometry(0.046, 8, 6), sharedMat(INK));
-    button.position.copy(surfacePoint(y, th, 0.16)); g.add(button);
+    button.position.copy(onBody(y, th, 0.16)); g.add(button);
   }
   return g;
 }
@@ -407,42 +461,44 @@ function chefJacket(rig, color) {
 // Hats perch on the CROWN, clear of the eyes: the eye dots top out at
 // EYE_Y + 0.1, so every rim/band sits at ~3.1 and hugs the narrower skull
 // above them.
-const EYE_CLEAR_Y = EYE_Y + 0.12;
+const clearY = () => fit.eyeY + 0.12;
+/** Skull radius at height y, for rings and bands. */
+const skullAt = (y) => Math.sqrt(Math.max(0, fit.headR ** 2 - (y - fit.headY) ** 2));
 
 /** Skullcap dome whose rim sits at rimY (just above the eyes). */
 function domeAbove(rimY, radius, color) {
   const dome_ = new THREE.Mesh(
-    new THREE.SphereGeometry(radius, 16, 8, 0, Math.PI * 2, 0, Math.acos((rimY - HEAD_Y) / radius)),
+    new THREE.SphereGeometry(radius, 16, 8, 0, Math.PI * 2, 0, Math.acos((rimY - fit.headY) / radius)),
     sharedMat(color));
-  dome_.position.y = HEAD_Y;
+  dome_.position.y = fit.headY;
   dome_.castShadow = true;
   return dome_;
 }
 
 function cap(rig, color) {
   const g = new THREE.Group();
-  g.add(domeAbove(EYE_CLEAR_Y, HEAD_R + 0.06, color));
+  g.add(domeAbove(clearY(), fit.headR + 0.06, color));
   // a long visor hovering over the eye tops, reaching well past the dome
   const brim = new THREE.Mesh(
     new THREE.CylinderGeometry(0.55, 0.68, 0.055, 12, 1, false, -0.95, 1.9),
     sharedMat(shade(color, 0.85)));
-  brim.position.set(0, EYE_CLEAR_Y + 0.01, 0.45);
+  brim.position.set(0, clearY() + 0.01, 0.45);
   brim.rotation.x = -0.1;
   brim.castShadow = true;
   g.add(brim);
   const button = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 6), sharedMat(shade(color, 0.85)));
-  button.position.set(0, HEAD_Y + HEAD_R + 0.06, 0);
+  button.position.set(0, fit.headY + fit.headR + 0.06, 0);
   g.add(button);
   return g;
 }
 
 function beanie(rig, color) {
   const g = new THREE.Group();
-  const R = HEAD_R + 0.08;
-  const rimY = EYE_CLEAR_Y + 0.02;
+  const R = fit.headR + 0.08;
+  const rimY = clearY() + 0.02;
   g.add(domeAbove(rimY, R, color));
   // rolled band hugging the dome's rim radius at that height
-  const rimR = R * Math.sin(Math.acos((rimY - HEAD_Y) / R));
+  const rimR = R * Math.sin(Math.acos((rimY - fit.headY) / R));
   const band = new THREE.Mesh(
     new THREE.TorusGeometry(rimR, 0.075, 8, 20),
     sharedMat(shade(color, 0.72)));
@@ -451,7 +507,7 @@ function beanie(rig, color) {
   band.castShadow = true;
   g.add(band);
   const pom = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 8), sharedMat(0xfffdf2, { roughness: 0.8 }));
-  pom.position.set(0, HEAD_Y + R + 0.1, -0.05);
+  pom.position.set(0, fit.headY + R + 0.1, -0.05);
   pom.castShadow = true;
   g.add(pom);
   return g;
@@ -478,10 +534,10 @@ function bow(rig, color) {
 function headband(rig, color) {
   const g = new THREE.Group();
   // a slim ring hugging the skull just above the eye dots
-  const band = new THREE.Mesh(new THREE.TorusGeometry(0.68, 0.05, 8, 22), sharedMat(color));
+  const band = new THREE.Mesh(new THREE.TorusGeometry(fit === EGG ? 0.68 : skullAt(clearY() + 0.09) + 0.02, 0.05, 8, 32), sharedMat(color));
   band.rotation.x = Math.PI / 2;
   band.rotation.z = 0.1;
-  band.position.y = EYE_CLEAR_Y + 0.09;
+  band.position.y = clearY() + 0.09;
   band.castShadow = true;
   g.add(band);
   return g;
@@ -489,11 +545,11 @@ function headband(rig, color) {
 
 function brimmedHat(rig, color) {
   const g = new THREE.Group();
-  g.add(domeAbove(EYE_CLEAR_Y + 0.05, HEAD_R + 0.07, color));
+  g.add(domeAbove(clearY() + 0.05, fit.headR + 0.07, color));
   const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.98, 1.02, 0.065, 24), sharedMat(color));
-  brim.position.y = EYE_CLEAR_Y + 0.05; g.add(brim);
+  brim.position.y = clearY() + 0.05; g.add(brim);
   const band = new THREE.Mesh(new THREE.TorusGeometry(0.75, 0.05, 8, 24), sharedMat(shade(color, 0.65)));
-  band.rotation.x = Math.PI / 2; band.position.y = EYE_CLEAR_Y + 0.12; g.add(band);
+  band.rotation.x = Math.PI / 2; band.position.y = clearY() + 0.12; g.add(band);
   return g;
 }
 function chefHat(rig, color) {
@@ -535,8 +591,8 @@ function mushroomHat(rig, color) {
 // ---------------------------------------------------------------- face
 /** Point on the head SPHERE (not the egg) at height y, angle θ, pushed out by off. */
 function headPoint(y, theta, off = 0) {
-  const dy = y - HEAD_Y;
-  const r = Math.sqrt(Math.max(0, HEAD_R * HEAD_R - dy * dy)) + off;
+  const dy = y - fit.headY;
+  const r = Math.sqrt(Math.max(0, fit.headR * fit.headR - dy * dy)) + off;
   return new THREE.Vector3(r * Math.sin(theta), y, r * Math.cos(theta));
 }
 
@@ -545,18 +601,18 @@ function glasses(rig, color) {
   const ink = sharedMat(MOBU_PALETTE.ink, { roughness: 0.6 });
   for (const sx of [-1, 1]) {
     const ring = new THREE.Mesh(new THREE.TorusGeometry(0.155, 0.032, 6, 14), ink);
-    ring.position.set(sx * EYE_X, EYE_Y, 0.76);
+    ring.position.set(sx * fit.eyeX, fit.eyeY, 0.76);
     ring.castShadow = true;
     g.add(ring);
     const temple = tubeBetween(
-      new THREE.Vector3(sx * (EYE_X + 0.15), EYE_Y, 0.72),
-      new THREE.Vector3(sx * 0.68, EYE_Y - 0.02, 0.36),
+      new THREE.Vector3(sx * (fit.eyeX + 0.15), fit.eyeY, 0.72),
+      new THREE.Vector3(sx * 0.68, fit.eyeY - 0.02, 0.36),
       0.025, ink);
     g.add(temple);
   }
   g.add(tubeBetween(
-    new THREE.Vector3(-EYE_X + 0.13, EYE_Y + 0.03, 0.78),
-    new THREE.Vector3(EYE_X - 0.13, EYE_Y + 0.03, 0.78),
+    new THREE.Vector3(-fit.eyeX + 0.13, fit.eyeY + 0.03, 0.78),
+    new THREE.Vector3(fit.eyeX - 0.13, fit.eyeY + 0.03, 0.78),
     0.025, ink));
   return g;
 }
@@ -564,7 +620,7 @@ function glasses(rig, color) {
 function freckles(rig, color) {
   const g = new THREE.Group();
   const ink = sharedMat(MOBU_PALETTE.ink, { roughness: 0.6 });
-  const spots = [[0.4, 2.86], [0.55, 2.82], [0.33, 2.79]];
+  const spots = [[0.4, fit.eyeY + 0.02], [0.55, fit.eyeY - 0.02], [0.33, fit.eyeY - 0.05]];
   for (const sx of [-1, 1]) {
     for (const [th, y] of spots) {
       const dot = new THREE.Mesh(new THREE.SphereGeometry(0.026, 6, 5), ink);
@@ -581,7 +637,7 @@ function blush(rig, color) {
   for (const sx of [-1, 1]) {
     const patch = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 8), mat);
     patch.scale.set(0.11, 0.07, 0.045);
-    const p = headPoint(2.82, sx * 0.58, 0.01);
+    const p = headPoint(fit.eyeY - 0.02, sx * 0.58, 0.01);
     patch.position.copy(p);
     patch.lookAt(p.clone().multiplyScalar(2));
     g.add(patch);
@@ -724,6 +780,8 @@ function clearGarments(pivot, slot) {
 /** Build the outfit described by spec onto the rig. Safe to call repeatedly. */
 export function applyCostume(rig, rawSpec) {
   const spec = normalizeCostume(rawSpec);
+  fit = rig.fit ?? EGG;
+  tucked = spec.top[0] !== 'none' && spec.top[0] !== 'coat';
   let headHidesTufts = false;
   for (const slot of SLOT_KEYS) {
     const pivot =

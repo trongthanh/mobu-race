@@ -1,9 +1,9 @@
 // Mobu — the racer. Reference: ref/mobu.jpg (see ref/MOBU.md).
 //
-// One continuous sculpted skin on a real skeleton (mobu-sculpt.js), a mouth
-// that opens, grins, puckers and frowns (mobu-mouth.js), eyes that look around,
-// and an outfit batched into a single skinned draw. A whole dressed racer is
-// four draw calls. Motion is procedural: gait, springs and an expression mixer.
+// The product model's own surface on a real skeleton (mobu-model.js), with a mouth
+// that opens, grins, puckers and frowns, eyes that look around, and an outfit
+// batched into a single skinned draw. A whole dressed racer is four draw calls.
+// Motion is procedural: gait, springs and an expression mixer.
 //
 // Authored in canonical units (3.75 tall, feet at y = 0) under a root that is
 // scaled as ONE unit to fit the track.
@@ -14,18 +14,20 @@ import {
   mx_noise_float, sin, fwidth, max, dot, pow, normalWorld, positionWorld, cameraPosition,
 } from 'three/tsl';
 import {
-  MOBU_PALETTE, radiusAt, HEAD_Y, EYE_Y, EYE_X, LEG_X,
-  ARM_UPPER, ARM_FORE, ARM_CURL, ARM_OUT_ROT,
+  MOBU_PALETTE, LEG_X,
 } from './rig.js';
-import { BONES, faceZ, mobuSkinGeometry, tuftGeometry, garmentWeights, packWeights, SKIN_MORPHS } from './mobu-sculpt.js';
+import { BONES, ARM, HEAD, EYES, FIT, FACE_MORPHS, MOUTH_MORPHS, SKIN_MORPHS, faceZ, mobuModel, garmentWeights, packWeights } from './mobu-model.js';
 import { applyCostume } from './costumes.js';
-import { mouthGeometry, MOUTH_MORPHS } from './mobu-mouth.js';
 import { createCarriedLantern } from './lanterns.js';
 import { dayUniforms } from './engine/daylight.js';
 import { tagged, lampLight } from './engine/tsl.js';
+import { clusterMesh, meshGeometry } from './engine/simplify.js';
 
 // World-scale factor: the canonical rig is 3.75 tall, the track was built
 // around a ~1.8-unit mobu (lane width 1.1). Scale the whole rig, never parts.
+const { out: ARM_OUT_ROT, upper: ARM_UPPER, fore: ARM_FORE, curl: ARM_CURL } = ARM;
+const HEAD_Y = HEAD.y, EYE_X = EYES.x, EYE_Y = EYES.y;
+
 export const MOBU_SCALE = 0.5;
 const GROUND_Y = 0.05; // lanePoint() returns y = 0.05; rig feet are at local 0
 export const MOBU_SPRITE_Y = 2.1;
@@ -52,20 +54,20 @@ function mobuMaterials() {
   const skin = new MeshPhysicalNodeMaterial({ roughness: 0.46, metalness: 0 });
   const p = positionGeometry;
   const base = vec3(...new THREE.Color(MOBU_PALETTE.bodyBase).toArray());
-  // Feet pick up the track: broken, dusty scuffs that fade out up the ankle.
-  const grime = smoothstep(0.42, 0.02, p.y.add(mx_noise_float(p.mul(7)).mul(0.16))).mul(0.62);
-  const albedo = mix(base, vec3(0.42, 0.27, 0.15), grime).mul(mx_noise_float(p.mul(3.1)).mul(0.025).add(1));
-  skin.colorNode = vec4(albedo, 1);
-  skin.roughnessNode = float(0.44).add(mx_noise_float(p.mul(26)).mul(0.045)).add(grime.mul(0.4));
+  // A little dust from the track on the soles, fading evenly: blotches read as dents.
+  const grime = smoothstep(0.24, 0, p.y).mul(0.3);
+  const albedo = mix(base, vec3(0.42, 0.27, 0.15), grime);
+  // Lips share the skin's surface; the border is resolved per pixel, not per vertex.
+  const edge = attribute('lip', 'float');
+  const paint = attribute('paint', 'vec4');
+  const isLip = smoothstep(0, max(fwidth(edge), 0.004), edge);
+  const lipColor = mix(vec3(...new THREE.Color(MOBU_PALETTE.lips).toArray()), paint.rgb, max(paint.a, smoothstep(0.07, 0, attribute('seam', 'float')).mul(0.5)));
+  const colour = mix(albedo, lipColor, isLip);
+  skin.colorNode = vec4(colour, 1);
+  skin.roughnessNode = mix(float(0.44).add(mx_noise_float(p.mul(26)).mul(0.045)).add(grime.mul(0.4)), 0.46, isLip);
   skin.clearcoat = 0.12; skin.clearcoatRoughness = 0.38;
-  skin.specularIntensity = 0.75;
-  skin.emissiveNode = translucency(albedo, 0.42);
-
-  const lips = new MeshPhysicalNodeMaterial({ roughness: 0.46, metalness: 0 });
-  const lipColor = attribute('color', 'vec3');
-  lips.colorNode = vec4(lipColor, 1);
-  lips.clearcoat = 0.08; lips.clearcoatRoughness = 0.3; lips.specularIntensity = 0.6;
-  lips.emissiveNode = translucency(lipColor, 0.24, [1.0, 0.95, 0.7]);
+  skin.specularIntensityNode = float(0.75).mul(float(1).sub(smoothstep(0.985, 1, paint.a).mul(isLip)));
+  skin.emissiveNode = mix(translucency(albedo, 0.42), translucency(lipColor, 0.24, [1.0, 0.95, 0.7]), isLip);
 
   const eyes = new MeshPhysicalNodeMaterial({ roughness: 0.16, clearcoat: 1, clearcoatRoughness: 0.05 });
   eyes.colorNode = vec4(attribute('color', 'vec3'), 1);
@@ -79,9 +81,13 @@ function mobuMaterials() {
   cloth.colorNode = vec4(dye.mul(mix(1, weave.mul(0.22).add(0.86), detail.mul(isCloth))).mul(mx_noise_float(p.mul(4)).mul(0.05).add(1)), 1);
   cloth.roughnessNode = surf;
   cloth.emissiveNode = dye.mul(lampLight(positionWorld, normalWorld));
-  cloth.sheen = 0.35; cloth.sheenRoughness = 0.55; cloth.sheenColor = new THREE.Color(0.9, 0.85, 0.75);
-  for (const m of [skin, lips, eyes, cloth]) m.userData.shared = true;
-  materials = { skin, lips, eyes, cloth };
+  cloth.sheen = 0.18; cloth.sheenRoughness = 0.55; cloth.sheenColor = new THREE.Color(0.9, 0.85, 0.75);
+  // From afar, all of him in one draw: surf = (roughness, how much light bleeds through).
+  const far = new MeshPhysicalNodeMaterial({ side: THREE.DoubleSide, metalness: 0 }), matte = attribute('surf', 'vec2');
+  far.colorNode = vec4(dye, 1); far.roughnessNode = matte.x;
+  far.emissiveNode = translucency(dye, matte.y);
+  for (const m of [skin, eyes, cloth, far]) m.userData.shared = true;
+  materials = { skin, eyes, cloth, far };
   return materials;
 }
 
@@ -184,7 +190,7 @@ function bakeOutfit(rig) {
   collect(rig.attach.face, 'face', null, () => ({ head: 1 }));
   if (rig.parts.tufts.visible) {
     const ink = new THREE.Color(MOBU_PALETTE.ink);
-    for (const g of tuftGeometry()) { push(g, new THREE.Matrix4(), ink, 0.42, () => ({ tufts: 1 })); g.dispose(); }
+    push(mobuModel(rig.lod).tufts, new THREE.Matrix4(), ink, 0.42, () => ({ tufts: 1 }));
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -195,6 +201,60 @@ function bakeOutfit(rig) {
   geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(sw, 4));
   geo.setIndex(idx);
   return geo;
+}
+
+// ---------------------------------------------------------------- crowds
+const FAR_CELL = 0.12; // canonical units: 3-4 pixels where it takes over, less beyond
+let farBody = null;
+/** Skin, lips and eyes for the distant racer, shared by the whole field. */
+function farBodyMesh() {
+  if (farBody) return farBody;
+  const { body, face } = mobuModel(1), base = new THREE.Color(MOBU_PALETTE.bodyBase), lip = new THREE.Color(MOBU_PALETTE.lips), c = new THREE.Color(), parts = [];
+  for (const g of [body, face]) {
+    const A = g.attributes, n = A.position.count, col = [], surf = [];
+    for (let i = 0; i < n; i++) {
+      const isLip = A.lip.getX(i) > 0, inside = Math.max(A.paint.getW(i), sstep(0.07 - A.seam.getX(i), 0, 0.07) * 0.5);
+      if (isLip) c.copy(lip).lerp(new THREE.Color(A.paint.getX(i), A.paint.getY(i), A.paint.getZ(i)), inside); else c.copy(base);
+      col.push(c.r, c.g, c.b); surf.push(0.46, isLip ? 0.24 : 0.42);
+    }
+    parts.push({ pos: A.position.array, nor: A.normal.array, col, surf, surfSize: 2, si: A.skinIndex.array, sw: A.skinWeight.array, idx: g.index.array, cell: FAR_CELL });
+  }
+  const E = eyesGeometry(), n = E.attributes.position.count, head = BONES.findIndex((b) => b[0] === 'head');
+  parts.push({ pos: Array.from(E.attributes.position.array, (v, i) => v + (i % 3 === 1 ? HEAD_Y : 0)), nor: E.attributes.normal.array, col: E.attributes.color.array, surf: new Array(n * 2).fill(0).map((_, i) => (i % 2 ? 0 : 0.2)), surfSize: 2,
+    si: Array.from({ length: n * 4 }, (_, i) => (i % 4 ? 0 : head)), sw: Array.from({ length: n * 4 }, (_, i) => (i % 4 ? 0 : 1)), idx: E.index.array, cell: 0.045 });
+  return (farBody = clusterMesh(parts));
+}
+function farGeometry(outfit) {
+  const A = outfit.attributes, surf = []; for (const r of A.surf.array) surf.push(r, 0);
+  return meshGeometry([farBodyMesh(), clusterMesh([{ pos: A.position.array, nor: A.normal.array, col: A.color.array, surf, surfSize: 2, si: A.skinIndex.array, sw: A.skinWeight.array, idx: outfit.index.array, cell: (bone) => (BONES[bone][0] === 'head' ? 0.04 : 0.09) }])]);
+}
+/** Ellipsoids that stand in for him when shadows are cast: one per bone, sized
+ *  by the skin and clothes it carries, plus whatever is on his head. */
+const bareBoxes = new Map(); // skin and lips are shared, so they are measured once
+function shadowShapes(skins, outfit) {
+  if (!bareBoxes.has(skins[0])) bareBoxes.set(skins[0], boneBoxes(skins, false));
+  const boxes = new Map([...bareBoxes.get(skins[0])].map(([k, v]) => [k, { bone: v.bone, box: v.box.clone() }]));
+  boneBoxes([outfit], true, boxes);
+  return [...boxes].map(([key, { bone, box }]) => {
+    const c = box.getCenter(new THREE.Vector3()), r = box.getSize(new THREE.Vector3()).multiplyScalar(0.5);
+    r.multiplyScalar(0.93); // stay under the surface, or he would shade his own skin in spots
+    // Neighbouring shapes must overlap, or light would show between them.
+    if (key === 'hips' || key === 'chest' || key === 'head' || key.startsWith('leg')) r.y *= 1.25;
+    return { bone, matrix: new THREE.Matrix4().makeScale(Math.max(r.x, 0.02), Math.max(r.y, 0.02), Math.max(r.z, 0.02)).setPosition(c) };
+  });
+}
+function boneBoxes(geometries, worn, boxes = new Map()) {
+  const at = new THREE.Vector3();
+  geometries.forEach((g) => {
+    const P = g.attributes.position, I = g.attributes.skinIndex.array, W = g.attributes.skinWeight.array;
+    for (let i = 0; i < P.count; i++) {
+      let k = 0; for (let j = 1; j < 4; j++) if (W[i * 4 + j] > W[i * 4 + k]) k = j;
+      const name = BONES[I[i * 4 + k]][0], key = worn && name === 'head' ? 'hat' : name;
+      if (!boxes.has(key)) boxes.set(key, { bone: name, box: new THREE.Box3() });
+      boxes.get(key).box.expandByPoint(at.fromBufferAttribute(P, i));
+    }
+  });
+  return boxes;
 }
 
 // ---------------------------------------------------------------- expressions
@@ -214,7 +274,7 @@ export const EXPRESSIONS = {
   puffed: { puff: 1, pucker: 0.35, squint: 0.3 },
   sad: { frown: 1, squint: 0.25 },
 };
-const CHANNELS = [...new Set([...MOUTH_MORPHS, ...EYE_MORPHS, ...SKIN_MORPHS.filter((k) => k !== 'jaw'), 'lookX', 'lookY'])];
+const CHANNELS = [...new Set([...MOUTH_MORPHS, ...EYE_MORPHS, ...SKIN_MORPHS, 'lookX', 'lookY'])];
 
 function spring(stiffness, damping) {
   let x = 0, v = 0;
@@ -283,15 +343,10 @@ export function createMobu(opts = {}) {
     root.add(mesh); mesh.updateMatrixWorld(true); mesh.bind(skeleton);
     return mesh;
   };
-  const skin = skinned(mobuSkinGeometry(opts.lod ? 1 : 0), mats.skin, 'mobu-skin');
-
-  const lipsPivot = new THREE.Group(); // jowls lag behind the skull on a spring
-  lipsPivot.name = 'lips-pivot';
-  attach.face.parent.add(lipsPivot);
-  const lips = new THREE.Mesh(mouthGeometry(), mats.lips);
-  lips.name = 'sculpted-smile'; lips.castShadow = lips.receiveShadow = true;
-  lips.position.set(...bind.head).negate();
-  lipsPivot.add(lips);
+  const lod = opts.lod ? 1 : 0, model = mobuModel(lod);
+  const skin = skinned(model.body, mats.skin, 'mobu-skin');
+  const lips = skinned(model.face, mats.skin, 'mobu-face');
+  lips.bindMatrix.copy(skin.bindMatrix); lips.bindMatrixInverse.copy(skin.bindMatrixInverse);
 
   const eyes = new THREE.Mesh(eyesGeometry(), mats.eyes);
   eyes.name = 'eyes'; eyes.castShadow = false;
@@ -300,7 +355,7 @@ export function createMobu(opts = {}) {
   bones.head.add(eyes);
 
   const rig = {
-    root, upper: bones.hips, attach, bones, skeleton, armRest, radiusAt,
+    root, upper: bones.hips, attach, bones, skeleton, armRest, fit: FIT, lod,
     parts: { skin, lips, eyes, tufts: bones.tufts, armL: bones.armL, armR: bones.armR, handL: hands[0], handR: hands[1], legL: bones.legL, legR: bones.legR, footL: bones.footL, footR: bones.footR },
     outfit: null,
   };
@@ -315,12 +370,30 @@ export function createMobu(opts = {}) {
       for (const [b, p, q, s] of saved) { b.position.copy(p); b.quaternion.copy(q); b.scale.copy(s); }
     }
   }
+  let farMesh = null;
+  /** Swap the whole rig for a single light draw, and back. */
+  function setFar(on) {
+    if (on && !farMesh) {
+      farMesh = new THREE.SkinnedMesh(farGeometry(rig.outfit.geometry), mats.far);
+      farMesh.name = 'mobu-far'; farMesh.receiveShadow = true; farMesh.castShadow = false; farMesh.boundingSphere = bounds;
+      root.add(farMesh); farMesh.bind(skeleton, skin.bindMatrix);
+    }
+    if (farMesh) farMesh.visible = on;
+    for (const mesh of [skin, lips, eyes, rig.outfit]) mesh.visible = !on;
+  }
+  /** [{ bone, local }] for the crowd's shared shadow caster. */
+  function shadowParts() {
+    return shadowShapes([skin.geometry, lips.geometry], rig.outfit.geometry).map(({ bone, matrix }) => ({
+      bone: bones[bone], local: skeleton.boneInverses[list.indexOf(bones[bone])].clone().multiply(skin.bindMatrix).multiply(matrix),
+    }));
+  }
   setCostume(opts.costume ?? null); // pass it here to dress him once, not twice
 
   const carriedLantern = Number.isFinite(opts.lanternSeed) ? createCarriedLantern(opts.lanternSeed) : null;
   if (carriedLantern) hands[1].add(carriedLantern.group);
 
   // ------------------------------------------------------------- animation
+  const riding = Boolean(opts.riding); // seated and pedalling: see ride()
   let heading = 0, celebrating = false, smile = 0, manual = null;
   let lastT = null, lastDistance = null, gait = 0, exertion = 0;
   const face = Object.fromEntries(CHANNELS.map((k) => [k, 0]));
@@ -339,6 +412,7 @@ export function createMobu(opts = {}) {
     for (const k of CHANNELS) goal[k] = 0;
     const slot = Math.floor((t + seed * 1.7) / 2.8), roll01 = Math.abs(Math.sin(slot * 12.9898 + seed * 78.233) * 43758.5453) % 1;
     if (manual) add(manual, 1);
+    else if (motion.still) add(EXPRESSIONS.calm, 1);
     else if (cheering) {
       const beat = Math.sin(t * 3.1 + seed);
       add(EXPRESSIONS.laugh, clamp(0.5 + beat, 0, 1)); add(EXPRESSIONS.delighted, clamp(0.5 - beat, 0, 1));
@@ -367,22 +441,54 @@ export function createMobu(opts = {}) {
     if (smile > 0) { goal.smile = Math.max(goal.smile, smile); goal.cheek = Math.max(goal.cheek, smile * 0.7); }
     // Blinks: quick, seeded, sometimes doubled; never while the eyes are arches.
     const period = 3.4 + (seed % 1) * 1.6, b = (((t + seed * 2.3) % period) + period) % period;
-    const blink = Math.max(b < 0.16 ? Math.sin(b / 0.16 * Math.PI) : 0, roll01 > 0.6 && b > 0.24 && b < 0.38 ? Math.sin((b - 0.24) / 0.14 * Math.PI) : 0);
+    const blink = motion.still ? 0 : Math.max(b < 0.16 ? Math.sin(b / 0.16 * Math.PI) : 0, roll01 > 0.6 && b > 0.24 && b < 0.38 ? Math.sin((b - 0.24) / 0.14 * Math.PI) : 0);
     for (const k of CHANNELS) {
       const rate = k === 'lookX' || k === 'lookY' ? 22 : goal[k] > face[k] ? 13 : 8;
       face[k] += (goal[k] - face[k]) * (dt > 0 ? 1 - Math.exp(-rate * dt) : 1);
     }
-    MOUTH_MORPHS.forEach((k, i) => { lips.morphTargetInfluences[i] = clamp(face[k], 0, 1.15); });
+    FACE_MORPHS.forEach((k, i) => { lips.morphTargetInfluences[i] = clamp(face[k], 0, 1.15); });
     const lid = blink * (1 - clamp(face.happy, 0, 1)), arch = clamp(face.happy, 0, 1);
     const eye = { happy: arch, wide: face.wide * (1 - arch) * (1 - lid), squint: face.squint * (1 - arch) * (1 - lid), blinkL: lid, blinkR: lid };
     EYE_MORPHS.forEach((k, i) => { eyes.morphTargetInfluences[i] = clamp(eye[k], 0, 1); });
-    SKIN_MORPHS.forEach((k, i) => { skin.morphTargetInfluences[i] = clamp(k === 'jaw' ? face.open * 1.4 + face.pucker * 0.3 : face[k], 0, 1); });
     eyes.rotation.set(-face.lookY, face.lookX * 0.22, 0);
   }
 
   const legs = [[bones.legL, bones.footL, -1], [bones.legR, bones.footR, 1]];
   const foot = new THREE.Vector3(), hip = new THREE.Vector3(), aim = new THREE.Vector3();
   const LEG_BIND = bind.legL[1] - bind.footL[1];
+
+  const sideways = new THREE.Vector3(), upward = new THREE.Vector3(), forward = new THREE.Vector3();
+  /** Sit him in a pedal boat: feet follow the cranks, flippers hold the bars, and
+   *  the trunk rocks into every push. Faces, breath and springs carry on as usual. */
+  function ride(t, { ride: r }) {
+    if (!r) return;
+    const B = bones, hold = 1 - cheerBlend, k = Math.sin(r.phi), work = r.effort;
+    B.hips.position.set(0.030 * k * work, rest.hips.y + 0.012 * Math.sin(r.phi * 2) * work, -0.02);
+    B.hips.rotation.x += (0.06 + 0.13 * work + 0.12 * r.surge) * hold - 0.06; B.hips.rotation.z += -0.055 * k * work - r.steer * 0.12;
+    B.chest.rotation.x += (0.03 + 0.07 * work) * hold; B.chest.rotation.y += 0.07 * k * work + r.steer * 0.25;
+    B.head.rotation.x -= (0.08 + 0.17 * work + 0.10 * r.surge) * hold; B.head.rotation.y += r.steer * 0.35 - 0.05 * k * work; B.head.rotation.z += 0.05 * k * work;
+    for (const [arm, fore, side] of [[B.armL, B.foreL, -1], [B.armR, B.foreR, 1]]) {
+      const pull = side * k * work * 0.07;
+      arm.rotation.x = lerp(arm.rotation.x, 0, hold); arm.rotation.y = lerp(arm.rotation.y, -side * (0.46 + pull) + r.steer * 0.30, hold); arm.rotation.z = lerp(arm.rotation.z, side * 1.33, hold);
+      fore.rotation.x *= cheerBlend; fore.rotation.y = lerp(fore.rotation.y, -side * 0.95, hold); fore.rotation.z = lerp(fore.rotation.z, -side * 0.22, hold);
+    }
+    for (const [i, [leg, shoe, side]] of legs.entries()) {
+      // Here the leg does rotate: it swings up in front, clear of any ground.
+      foot.copy(r.feet[i]); foot.y += rest.footL.y;
+      hip.set(side * LEG_X * 0.92 + B.hips.position.x, bind.legL[1] - 0.02, 0.10); aim.subVectors(hip, foot);
+      const length = aim.length(), swell = clamp(1 + 0.4 * (1 - length / LEG_BIND), 0.88, 1.12);
+      upward.copy(aim).divideScalar(length); sideways.set(1, 0, 0).addScaledVector(upward, -upward.x).normalize(); forward.crossVectors(sideways, upward);
+      leg.position.copy(hip);
+      const stretch = length / LEG_BIND;
+      leg.matrix.set(
+        sideways.x * swell, upward.x * stretch, forward.x * swell, hip.x,
+        sideways.y * swell, upward.y * stretch, forward.y * swell, hip.y,
+        sideways.z * swell, upward.z * stretch, forward.z * swell, hip.z,
+        0, 0, 0, 1);
+      leg.matrixWorldNeedsUpdate = true;
+      shoe.position.copy(foot); shoe.rotation.set(-0.42 + 0.22 * Math.cos(r.phi + (side < 0 ? Math.PI : 0) - 0.6), side * 0.08, 0);
+    }
+  }
 
   function animate(t, speed = 0, motion = {}) {
     let dt = lastT === null ? 0 : t - lastT;
@@ -393,7 +499,7 @@ export function createMobu(opts = {}) {
     const seed = (motion.phase ?? opts.phase ?? 0) + 0.137;
     const ease = (rate) => (jumped ? 1 : 1 - Math.exp(-rate * dt));
     const cheering = celebrating && s <= 0.02;
-    runBlend += ((s > 0.02 ? 1 : 0) - runBlend) * ease(9);
+    runBlend += ((s > 0.02 && !riding ? 1 : 0) - runBlend) * ease(9);
     cheerBlend += ((cheering ? 1 : 0) - cheerBlend) * ease(6);
     exertion += ((s > 0.25 ? 1 : 0) - exertion) * (s > 0.25 ? ease(0.6) : ease(0.16));
     const run = sstep(s, 0.05, 0.75);
@@ -412,8 +518,9 @@ export function createMobu(opts = {}) {
 
     // --- shared secondary clocks
     const breathRate = lerp(1.9, 7.5, exertion * (1 - runBlend));
-    const breath = Math.sin(t * breathRate + seed * 4) * lerp(0.35, 1, exertion);
-    const sway = Math.sin(t * 1.15 + seed * 5);
+    const live = motion.still ? 0 : 1; // still: the symmetric reference pose
+    const breath = live * Math.sin(t * breathRate + seed * 4) * lerp(0.35, 1, exertion);
+    const sway = live * Math.sin(t * 1.15 + seed * 5);
     crouch.step(motion.ready && !cheering ? 1 : 0, dt);
 
     // --- celebration: a loop of hop–twist–shimmy with real anticipation
@@ -453,14 +560,14 @@ export function createMobu(opts = {}) {
     const lookYaw = face.lookX * 0.75;
     B.head.position.copy(rest.head); B.head.position.y += 0.012 * breath * idle;
     B.head.scale.set(1 / inhale, 1, 1 / (1 + (inhale - 1) * 1.6));
-    B.head.rotation.set(-lean.x * 0.72 - face.lookY * 0.8 + 0.045 * Math.sin(2 * f + 0.9) * runBlend - 0.10 * hop * cheerBlend + 0.07 * squat * cheerBlend + 0.03 * Math.sin(t * 0.9 + seed) * idle,
-      lookYaw + 0.10 * step * runBlend + 0.05 * Math.sin(t * 0.55 + seed * 2) * idle,
-      -roll.x * 0.55 + 0.045 * Math.sin(f + 0.5) * runBlend + 0.05 * Math.sin(t * 0.8 + seed * 3) * idle + 0.11 * Math.sin(t * 5.5 + 0.5) * cheerBlend);
+    B.head.rotation.set(-lean.x * 0.72 - face.lookY * 0.8 + 0.045 * Math.sin(2 * f + 0.9) * runBlend - 0.10 * hop * cheerBlend + 0.07 * squat * cheerBlend + 0.03 * Math.sin(t * 0.9 + seed) * idle * live,
+      lookYaw + 0.10 * step * runBlend + 0.05 * Math.sin(t * 0.55 + seed * 2) * idle * live,
+      -roll.x * 0.55 + 0.045 * Math.sin(f + 0.5) * runBlend + 0.05 * Math.sin(t * 0.8 + seed * 3) * idle * live + 0.11 * Math.sin(t * 5.5 + 0.5) * cheerBlend);
     jowl.step(-accel * 0.020, dt);
     const wobble = clamp(jowl.x, -0.09, 0.09);
-    lipsPivot.position.set(0, wobble, 0);
-    lipsPivot.rotation.set(-wobble * 0.9, 0.03 * step * runBlend, 0.03 * Math.sin(f - 0.7) * runBlend);
-    lipsPivot.scale.set(1 - wobble * 0.35, 1 + wobble * 0.5, 1);
+    B.lips.position.copy(rest.lips); B.lips.position.y += wobble;
+    B.lips.rotation.set(-wobble * 0.9, 0.03 * step * runBlend, 0.03 * Math.sin(f - 0.7) * runBlend);
+    B.lips.scale.set(1 - wobble * 0.35, 1 + wobble * 0.5, 1);
     tuftX.step(-accel * 0.05 - 0.28 * run * runBlend, dt); tuftZ.step(-0.18 * step * runBlend + 0.06 * sway * idle, dt);
     B.tufts.position.copy(rest.tufts);
     B.tufts.rotation.set(clamp(tuftX.x, -0.5, 0.4), 0, clamp(tuftZ.x, -0.35, 0.35));
@@ -492,7 +599,7 @@ export function createMobu(opts = {}) {
       }
       z *= runBlend; y *= runBlend; pitch *= runBlend;
       if (cheerBlend > 0) { y += 0.13 * hop * cheerBlend * (i ? 1 : 0.6); pitch += 0.35 * hop * cheerBlend; z += -0.12 * hop * cheerBlend * (big ? 1 : 0.4); }
-      if (idle > 0.5 && !motion.ready) { // an impatient toe tap now and then
+      if (idle > 0.5 && live && !motion.ready) { // an impatient toe tap now and then
         const tap = (t * 0.21 + seed + i * 0.5) % 1; if (tap < 0.16) pitch -= Math.max(0, Math.sin(tap / 0.16 * Math.PI * 6)) * 0.20 * idle;
       }
       // Rolling over toe or heel lifts the ankle; the sole edge stays on the dirt.
@@ -513,8 +620,9 @@ export function createMobu(opts = {}) {
       leg.matrixWorldNeedsUpdate = true;
     }
 
-    group.position.y = GROUND_Y + hopHeight;
-    group.rotation.y = heading + (big ? hop * 0.5 * Math.sin(bar) : 0) * cheerBlend + 0.05 * sway * idle;
+    if (riding) ride(t, motion);
+    group.position.y = riding ? 0 : GROUND_Y + hopHeight;
+    group.rotation.y = riding ? 0 : heading + (big ? hop * 0.5 * Math.sin(bar) : 0) * cheerBlend + 0.05 * sway * idle;
     mixFace(t, dt, s, cheering, motion, seed);
 
     if (carriedLantern) {
@@ -528,7 +636,7 @@ export function createMobu(opts = {}) {
   }
 
   return {
-    group, animate, setSmile, setExpression, setCostume, rig, face,
+    group, animate, setSmile, setExpression, setCostume, setFar, shadowParts, rig, face,
     setHeading: (h) => { heading = h; }, setCelebrating: (on) => { celebrating = !!on; },
   };
 }

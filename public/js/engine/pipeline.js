@@ -69,7 +69,7 @@ export async function createEngine({ mount = document.body, trackTimestamp = fal
     const pipeline = new THREE.RenderPipeline(renderer);
     const disposables = [];
     if (!photoreal) {
-      // Lake and Moon editions keep their stylised, un-graded look with MSAA.
+      // The Moon edition keeps its stylised, un-graded look with MSAA.
       renderer.toneMapping = THREE.NoToneMapping;
       const p = pass(scene, camera, { samples: 4 });
       disposables.push(p);
@@ -204,27 +204,38 @@ export async function createEngine({ mount = document.body, trackTimestamp = fal
 }
 
 /** Holds the frame rate by stepping internal resolution, slowly and with
- *  hysteresis. The upscaler hides the change; nothing else about the look moves. */
+ *  hysteresis. The upscaler hides the change; nothing else about the look moves.
+ *  Fewer pixels only help a busy GPU, so it leaves the picture alone when the
+ *  processor is the slow one, and takes back any step that bought nothing. */
+export const MIN_SCALE = { cinematic: 0.48, balanced: 0.46, speed: 0.42 };
 export function createGovernor(engine) {
-  let ema = 0, since = 0, warm = 0, recent = [];
+  let ema = 0, busy = 0, since = 0, warm = 0, recent = [], trial = null, hold = 0;
   return {
     get fps() { return ema ? 1 / ema : 0; },
-    reset() { ema = 0; since = 0; warm = 0; recent = []; },
-    update(dt) {
+    reset() { ema = busy = since = warm = hold = 0; recent = []; trial = null; },
+    /** @param dt seconds since the last frame  @param work seconds of it spent in script */
+    update(dt, work = 0) {
       if (dt <= 0 || dt > 0.25) return;
       if ((warm += dt) < 2.5) return; // shader compilation is not a trend
       // Frames arrive in whole refresh intervals, so the quickest ones reveal
-      // the display's rate: aim for that, whether it is 60, 120 or 144 Hz.
+      // the display's rate. Only the fast tier chases it beyond 60: the others
+      // would give up their picture for frames nobody asked them for.
       recent.push(dt); if (recent.length > 240) recent.shift();
-      ema = ema ? ema + (dt - ema) * 0.05 : dt;
-      since += dt;
+      ema = ema ? ema + (dt - ema) * 0.05 : dt; busy = busy ? busy + (work - busy) * 0.05 : work;
+      since += dt; hold = Math.max(0, hold - dt);
       if (since < 1.6) return;
-      const target = Math.min(1 / 58, recent.slice().sort((a, b) => a - b)[Math.floor(recent.length * 0.08)]);
-      const top = engine.baseScale();
-      if (ema > target * 1.18 && engine.scale > 0.36) engine.setScale(Math.max(0.35, engine.scale - 0.08));
-      else if (ema < target * 1.04 && engine.scale < top - 0.01 && since > 9) engine.setScale(Math.min(top, engine.scale + 0.05));
-      else return;
-      since = 0; ema = 0;
+      const quickest = recent.slice().sort((a, b) => a - b)[Math.floor(recent.length * 0.08)];
+      const target = engine.quality === 'speed' ? Math.min(1 / 58, quickest) : 1 / 58;
+      const top = engine.baseScale(), floor = Math.min(top, MIN_SCALE[engine.quality] ?? 0.46);
+      const settle = (scale) => { if (scale !== null) engine.setScale(scale); since = 0; ema = 0; busy = 0; };
+      if (trial) {
+        const { scale, was } = trial; trial = null;
+        if (ema > was * 0.96 && ema > target * 1.1) { hold = 20; return settle(scale); }
+      }
+      if (ema > target * 1.18 && engine.scale > floor + 0.005 && !hold && busy < ema * 0.75) {
+        trial = { scale: engine.scale, was: ema };
+        settle(Math.max(floor, engine.scale - 0.08));
+      } else if (engine.scale < top - 0.01 && since > 9 && (ema < target * 1.04 || busy > ema * 0.75)) settle(Math.min(top, engine.scale + 0.05));
     },
   };
 }

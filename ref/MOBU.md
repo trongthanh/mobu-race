@@ -6,23 +6,31 @@ The photograph, proportions, palette intent and personality rules in this docume
 hold. The *construction* in §4–§7 and §9 describes the previous rig, assembled from separate
 parts, and is kept for its measurements. What ships now:
 
-- **Body** (`mobu-sculpt.js`): torso, head, arms and feet are one signed distance field,
-  meshed once and skinned to bones: no seams at shoulders, hips or neck. Two levels of
-  detail (about 10,000 / 2,600 vertices; the light one is used from 20 racers). Skin morphs:
-  `brow`, `cheek`, `puff`, `jaw`.
-- **Mouth** (`mobu-mouth.js`): closed lips plus a tongue, 8 relative morphs: `smile`, `open`,
-  `pucker`, `frown`, `smirkL`, `smirkR`, `grit`, `puff`. Bind width 2.33, 1.34 × the head.
-  Lips are still soft, never a bill.
-- **Eyes**: one mesh with `happy`, `wide`, `squint`, `blinkL`, `blinkR`.
+- **Source model**: `ref/optimized-model-10-6k.glb`, one fused, static, slightly lopsided skin
+  with optimiser lumps. The game does not load it. `node scripts/bake-mobu.mjs` rebuilds it as
+  `public/assets/models/mobu.glb`: averaged with its mirror image, smoothed, evenly re-meshed
+  at two levels of detail, with the clothed silhouette measured alongside. Landmarks are in
+  `public/js/mobu-landmarks.js`; re-bake after changing them. The source is git-ignored.
+- **Body**: about 14,500 baked vertices (4,100 from 20 racers), skinned to 13 bones. Colours
+  come from the palette by region; legs and feet are modelled as plain ovals in the bake script.
+  The edge of the lips is one smooth curve fitted to the fold around them (`lipReach`): it sets
+  the colour, the crease and how far the face moves. Left and right match exactly, and `animate(…, { still:
+  true })` holds him square to the front for the studio's reference pose.
+- **Mouth**: the sculpted smile groove is cut open and lined, with a tongue behind it. Eight
+  relative shapes: `smile`, `open`, `pucker`, `frown`, `smirkL`, `smirkR`, `grit`, `puff`, plus
+  `brow` and `cheek`. Lips measure 2.13, 1.23 × the head. Still soft lips, never a bill.
+- **Eyes**: the painted bumps are smoothed away; one live mesh with `happy`, `wide`,
+  `squint`, `blinkL`, `blinkR` sits in their place.
 - **Expressions** (`EXPRESSIONS` in `mobu.js`): calm, grin, delighted, laugh, determined,
   strain, pant, worried, shocked, smirk, whistle, puffed, sad. `setExpression(name | map |
   null)`; `null` returns control to the race mood (`animate(…, { mood, ready, surprise })`).
-- **Clothes** are built on the pivots as before, then batched into one skinned mesh
-  (`rig.outfit`). A racer is 4 draw calls.
-- Arms: shoulder y 1.68, upper 0.34, fore 0.25, radius 0.285, with an elbow. Lips #FF6200,
-  body #FFB400.
+- **Clothes** are cut to the model's measured silhouette (`FIT`, passed as `rig.fit`). The
+  boxing shorts are a clean garment built on that silhouette, so they can change colour or be
+  swapped; the body tucks in beneath. Tufts and tick patches are mirrored pairs. A rig without `fit` gets the canonical egg. Everything
+  is batched into one skinned mesh (`rig.outfit`): a racer is 4 draw calls.
+- Lips #FF6200, body #FFB400.
 - §10's exact mouth ratio, `LIP_SCALE` and separator checks are replaced by those in
-  `tests/mobu-check.mjs`: closed surfaces, complete weights, visible and bounded morphs,
+  `tests/mobu-check.mjs`: a watertight skin, complete weights, visible and bounded morphs,
   distinct expressions, soles never below the dirt.
 
 ## 1. Source of truth
@@ -44,7 +52,7 @@ exact depth remain procedural interpretations; check them in the model studio.
 ## 2. Files and inspection
 
 - `public/js/rig.js`: canonical measurements, egg profile, shared vinyl materials.
-- `public/js/mobu-mouth.js`: continuous mouth geometry and smile morph target.
+- `public/js/mobu-model.js`: loads and prepares the product model (see §0).
 - `public/js/mobu.js`: body, limbs, face, rig hierarchy, poses and disposal.
 - `public/js/costumes.js`: body-following wardrobe and signature tick shorts.
 - `public/js/mobu-shorts.js`: two-leg boxing-trunks loft and fitted patch projection.

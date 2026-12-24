@@ -1,13 +1,15 @@
-// The photoreal Mobu dirt track. Returns the same contract as createWorld() in
-// environment.js, and the same lanePoint()/oval maths, so race logic cannot
-// tell the two apart.
+// The photoreal valley and its two courses: the Mobu dirt track and the Lake
+// Derby. Returns the same contract as createWorld() in environment.js, and the
+// same lanePoint()/oval maths, so race logic cannot tell them apart.
 import * as THREE from 'three/webgpu';
-import { sin, cos, length, smoothstep, vec2, clamp } from 'three/tsl';
+import { sin, cos, length, smoothstep, float, step, clamp } from 'three/tsl';
 import { createDaylight, localHour } from '../engine/daylight.js';
 import { lampField } from '../engine/tsl.js';
 import { instanceProp, createInstancePool } from '../engine/bake.js';
-import { courseUniforms, groundMaterial, createGrass, createPond, createDust } from './ground.js';
+import { courseUniforms, groundMaterial, lakeBedMaterial, createGrass, createPond, createDust } from './ground.js';
 import { createVegetation } from './vegetation.js';
+import { LAKE_LEVEL, waterClock, createRipples, createWater, createSpray, wake } from './water.js';
+import { createQuay, createStaging, createLampPile, createRowboat } from './lakeside.js';
 import * as props from './props.js';
 
 const TAU = Math.PI * 2;
@@ -22,7 +24,7 @@ function rng(seed) {
 }
 
 /** Pure course geometry; shared with tests, no renderer needed. */
-export function dirtLayout(trackScale = 1) {
+export function courseLayout(trackScale = 1) {
   const a = 26 * trackScale, b = 15 * trackScale, lanes = 8, laneWidth = 1.1;
   const shift = (lanes / 2 - 1) * laneWidth, aC = a + shift, bC = b + shift, half = lanes * laneWidth / 2;
   const N = 256, sums = [0];
@@ -56,6 +58,24 @@ export function dirtLayout(trackScale = 1) {
   };
 }
 
+/** The same oval as a lake. Adds the shoreline, the bed and an island. */
+export function lakeLayout(trackScale = 1) {
+  const L = courseLayout(trackScale), { aC, bC, innerA, innerB } = L;
+  const island = { x: 0, z: 0, rx: Math.min(13, innerA * 0.36), rz: Math.min(7, innerB * 0.40) };
+  /** Metres outwards from the centre line, and the bearing round the oval. */
+  const lateral = (x, z) => { const k0 = Math.hypot(x / aC, z / bC), k1 = Math.hypot(x / (aC * aC), z / (bC * bC)) || 1e-4; return k0 * (k0 - 1) / k1; };
+  /** Where the water meets the land: straight by the quay, wandering elsewhere. */
+  const shore = (g) => { const quay = Math.exp(-((Math.atan2(Math.sin(g), Math.cos(g)) / 0.42) ** 4)); return 5.45 + (1 - quay) * (0.42 + 0.30 * Math.sin(5 * g + 1) + 0.20 * Math.sin(11 * g + 2.4) + 0.12 * Math.sin(23 * g)); };
+  const deepen = (s) => LAKE_LEVEL - 1.7 * (1 - Math.exp(-s * 0.36));
+  function bedHeight(x, z, d = lateral(x, z), g = Math.atan2(x / aC, z / bC)) {
+    const s = d - shore(g), ei = Math.hypot((x - island.x) / island.rx, (z - island.z) / island.rz);
+    const bank = s >= 1.5 ? 0 : s >= 0 ? LAKE_LEVEL * (1 - Math.sin(s / 1.5 * Math.PI / 2)) : deepen(-s);
+    const isle = ei < 1 ? LAKE_LEVEL + 0.75 * (1 - ei * ei) : deepen((ei - 1) * island.rz * 1.6);
+    return Math.max(bank, isle);
+  }
+  return { ...L, lake: true, island, lateral, shore, bedHeight, pond: { x: 9999, z: 9999, rx: 1, rz: 1 } };
+}
+
 function buntingPole() {
   const material = new THREE.MeshStandardMaterial({ color: 0x7a5434, roughness: 0.9 }); material.userData.shared = true;
   const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, 2.6, 8), material);
@@ -67,11 +87,12 @@ function buntingPole() {
 /** Everything whose shape or place depends on the track length, built off-stage.
  *  A generator: each `yield` is a chance to let a frame through. Props that only
  *  move are made once (`prop`) and are placed when the layout goes live. */
-function* buildLayout(L, trackScale, ground, prop) {
+function* buildLayout(L, key, { ground, bed }, prop) {
+  const { trackScale, lake } = key;
   const { a, b, bC, innerA, innerB, outerA, outerB, outerZ, flatA, flatB, lanePoint, groundHeight, pond, road } = L;
   const group = new THREE.Group(), standing = [];
   const stand = (item, x, y, z, yaw = 0) => standing.push({ item, x, y, z, yaw });
-  const dip = (x, z) => { const e = Math.hypot((x - pond.x) / pond.rx, (z - pond.z) / pond.rz); const t = Math.min(1, Math.max(0, (1.22 - e) / 0.6)); return 0.55 * t * t * (3 - 2 * t); };
+  const dip = lake ? (x, z) => (L.lateral(x, z) < 7 ? 3 : 0) : (x, z) => { const e = Math.hypot((x - pond.x) / pond.rx, (z - pond.z) / pond.rz); const t = Math.min(1, Math.max(0, (1.22 - e) / 0.6)); return 0.55 * t * t * (3 - 2 * t); };
   {
     const R = 430, rings = 150, segs = 168, pos = [], idx = [];
     for (let i = 0; i <= rings; i++) { if (i % 15 === 0) yield; for (let j = 0; j <= segs; j++) {
@@ -87,7 +108,24 @@ function* buildLayout(L, trackScale, ground, prop) {
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setIndex(idx); yield; geo.computeVertexNormals();
     const land = new THREE.Mesh(geo, ground); land.name = 'land'; land.receiveShadow = true; group.add(land);
   }
-  { // The racing surface stands a hand's breadth proud, with banked, crumbling verges.
+  if (lake) { // The basin: rings in to the island, then fine rows across the shore.
+    const segs = 320, pos = [], idx = [], rows = [];
+    for (let i = 0; i <= 34; i++) rows.push([-3, i / 34]);
+    for (let d = -2.2; d < 3.4; d += 0.8) rows.push([d, 1]);
+    for (let d = 3.4; d < 8.05; d += 0.22) rows.push([d, 1]);
+    rows.push([8.6, 1], [9.1, 1]);
+    const line = Array.from({ length: segs + 1 }, (_, j) => { const g = j / segs * TAU, nx = bC * Math.sin(g), nz = L.aC * Math.cos(g), l = Math.hypot(nx, nz); return [g, L.aC * Math.sin(g), bC * Math.cos(g), nx / l, nz / l]; });
+    for (const [i, [d, k]] of rows.entries()) { if (i % 6 === 0) yield; for (const [g, x0, z0, nx, nz] of line) {
+      const x = (x0 + nx * d) * k, z = (z0 + nz * d) * k;
+      pos.push(x, d > 9 ? -0.05 : L.bedHeight(x, z, k < 1 ? undefined : d, g) + (d > 6.9 ? 0.012 : 0), z);
+    } }
+    const w = segs + 1;
+    for (let i = 0; i < rows.length - 1; i++) for (let j = 0; j < segs; j++) { const p = i * w + j, q = p + w; idx.push(p, q, p + 1, p + 1, q, q + 1); }
+    yield;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setIndex(idx); yield; geo.computeVertexNormals();
+    const basin = new THREE.Mesh(geo, bed); basin.name = 'lake-bed'; basin.receiveShadow = true; group.add(basin);
+  } else { // The racing surface stands a hand's breadth proud, with banked, crumbling verges.
     const segs = 320, cross = [-6.4, -5.9, -5.5, -5.2, -4.9, -4.55, -4.1, -3, -1.5, 0, 1.5, 3, 4.1, 4.55, 4.9, 5.2, 5.5, 5.9, 6.4], pos = [], idx = [];
     const bump = rng(5), wob = Array.from({ length: 24 }, () => bump() * TAU);
     for (let i = 0; i <= segs; i++) { if (i % 40 === 0) yield; for (const d of cross) {
@@ -110,10 +148,12 @@ function* buildLayout(L, trackScale, ground, prop) {
   // ------------------------------------------------------------- lamps
   const lamps = Math.max(6, Math.round(L.length / 12.5));
   yield;
-  group.add(instanceProp(prop('lamp', props.createLampPost).group, Array.from({ length: lamps }, (_, i) => {
+  const posts = Array.from({ length: lamps }, (_, i) => {
     const p = lanePoint((i + 0.5) / lamps, -6.3), q = lanePoint((i + 0.5) / lamps + 0.004, -6.3);
     return { x: p.x, z: p.z, yaw: Math.atan2(q.x - p.x, q.z - p.z) };
-  })));
+  });
+  group.add(instanceProp(prop('lamp', props.createLampPost).group, posts));
+  if (lake) group.add(instanceProp(prop('lamp-pile', createLampPile).group, posts)); // they march round the inside, standing in the water
 
   // ------------------------------------------------------------- the start
   yield;
@@ -123,11 +163,12 @@ function* buildLayout(L, trackScale, ground, prop) {
   for (const s of [-1, 1]) {
     yield;
     const far = V(s * innerA * 0.66, 2.55, innerB * 0.62), near = V(s * 9.6, 2.55, outerZ + 8.6);
-    poles.push({ x: far.x, z: far.z }, { x: near.x, z: near.z });
-    group.add(props.createBunting(V(-0.45, 4.3, bC - 5.35), far, { sag: 0.9, seed: 9 + s }).group);
+    poles.push(...(lake ? [] : [{ x: far.x, z: far.z }]), { x: near.x, z: near.z });
+    if (!lake) group.add(props.createBunting(V(-0.45, 4.3, bC - 5.35), far, { sag: 0.9, seed: 9 + s }).group);
     group.add(props.createBunting(V(-0.45, 4.3, bC + 5.35), near, { sag: 0.7, seed: 19 + s }).group);
   }
   group.add(instanceProp(prop('bunting-pole', buntingPole).group, poles));
+  if (lake) { stand(prop('staging', createStaging), -0.45, 0, bC - 5.35); stand(prop('quay', createQuay), 0, 0, bC + 5.02); }
   yield;
   stand(prop('stand', () => props.createGrandstand({ rows: 3, width: 18.4 })), 0, 0, outerZ + 1.5, 0);
 
@@ -166,6 +207,7 @@ function* buildLayout(L, trackScale, ground, prop) {
     group.add(props.createFence(pts).group);
   }
   const bales = [[0.42, 1.12], [0.47, 1.13], [2.62, 1.12], [3.7, 1.1], [5.45, 1.12], [5.5, 1.14]].map(([g, k]) => ({ x: Math.cos(g) * outerA * k * 1.12, z: Math.sin(g) * outerB * k * 1.2, yaw: g * 3 })).filter((p) => free(p.x, p.z, 0.8));
+  if (lake) bales.length = 0;
   bales.forEach((p) => put(p.x, p.z, 1)); if (bales.length) group.add(instanceProp(prop('bale', props.createHayBale).group, bales));
   yield;
   stand(prop('cart', props.createWoodenCart), -11.8, 0, outerZ + 2.2, 0.7);
@@ -173,19 +215,21 @@ function* buildLayout(L, trackScale, ground, prop) {
 
   // ------------------------------------------------------------- animals
   const herd = (name, make, spots) => { const ok = spots.map(([x, z], i) => ({ x, y: groundHeight(x, z), z, yaw: i * 2.4 + x, s: 0.9 + (i * 37 % 10) * 0.022 })); if (ok.length) group.add(instanceProp(prop(name, make).group, ok)); };
-  const flock = [[-0.55, -0.42], [-0.12, 0.42], [0.06, -0.46]].map(([x, z]) => [x * innerA, z * innerB]);
+  const flock = lake ? [] : [[-0.55, -0.42], [-0.12, 0.42], [0.06, -0.46]].map(([x, z]) => [x * innerA, z * innerB]);
   for (let i = 0; i < 90 && flock.length < 12; i++) { const g = rand() * TAU, e = 1.05 + rand() * 0.9, x = Math.cos(g) * e * flatA, z = Math.sin(g) * e * flatB; if (free(x, z, 1.2)) { flock.push([x, z]); put(x, z, 1); } }
   yield;
   herd('sheep', props.createSheep, flock);
   yield;
-  herd('pig', props.createPig, [[0.42 * innerA, 0.16 * innerB], [0.5 * innerA, -0.26 * innerB], [a * 0.05, -b * 1.75 - 6]]);
+  herd('pig', props.createPig, [...(lake ? [[a * 0.16, -b * 1.75 - 7]] : [[0.42 * innerA, 0.16 * innerB], [0.5 * innerA, -0.26 * innerB]]), [a * 0.05, -b * 1.75 - 6]]);
   yield;
-  herd('chicken', props.createChicken, [[0.24 * innerA, -0.34 * innerB], [0.28 * innerA, -0.28 * innerB], [-a * 1.17, -b * 1.63], [-a * 1.08, -b * 1.72], [a * 0.5, -outerB - 5.4]]);
+  herd('chicken', props.createChicken, [...(lake ? [] : [[0.24 * innerA, -0.34 * innerB], [0.28 * innerA, -0.28 * innerB]]), [-a * 1.17, -b * 1.63], [-a * 1.08, -b * 1.72], [a * 0.5, -outerB - 5.4]]);
 
   // ------------------------------------------------------------- planting
   yield;
   const trees = [], bushes = [], flowers = [], rocks = [];
-  const mid = put(innerA * 0.08, -innerB * 0.02, 2); trees.push({ ...mid, y: 0, s: Math.min(1.05, 0.62 + trackScale * 0.3), yaw: 0.6, kind: 'oak' });
+  const reeds = [], lilies = [], lotus = [], floats = [];
+  const mid = lake ? { x: L.island.rx * 0.12, z: -L.island.rz * 0.08 } : put(innerA * 0.08, -innerB * 0.02, 2);
+  trees.push({ ...mid, y: lake ? L.bedHeight(mid.x, mid.z) - 0.05 : 0, s: Math.min(1.05, 0.62 + trackScale * 0.3), yaw: 0.6, kind: 'oak' });
   const wood = (x, z) => L.roll(x * 1.9 + 60, z * 1.9 - 20); // copses and clearings
   for (let i = 0, k = 0; i < 1500 && k < 30; i++) {
     const g = rand() * TAU, e = 0.98 + rand() * 0.62, x = Math.cos(g) * e * flatA, z = Math.sin(g) * e * flatB;
@@ -203,7 +247,47 @@ function* buildLayout(L, trackScale, ground, prop) {
     const g = rand() * TAU, e = 0.82 + rand() * 0.75, x = Math.cos(g) * e * flatA, z = Math.sin(g) * e * flatB;
     if (!free(x, z, 0.9)) continue; bushes.push({ ...put(x, z, 0.8), s: 0.6 + rand() * 0.7, yaw: rand() * TAU }); k++;
   }
-  for (let i = 0; i < 22; i++) { // drifts of wild flowers
+  if (lake) { // ------------------------------------------------ the water garden
+    const { island } = L, isle = (g, e) => { const x = island.x + Math.cos(g) * island.rx * e, z = island.z + Math.sin(g) * island.rz * e; return { x, z, y: L.bedHeight(x, z) }; };
+    for (let i = 0; i < 5; i++) bushes.push({ ...isle(i * 1.3 + 0.6, 0.45 + 0.2 * rand()), s: 0.45 + rand() * 0.45, yaw: rand() * TAU });
+    if (trackScale > 0.8) trees.push({ ...isle(2.9, 0.5), s: 0.6, yaw: 2, kind: 'birch' }, { ...isle(5.6, 0.55), s: 0.5, yaw: 4, kind: 'birch' });
+    for (let i = 0; i < 40; i++) flowers.push({ ...isle(rand() * TAU, 0.35 + rand() * 0.42), s: 0.8 + rand() * 0.5, yaw: rand() * TAU, kind: ['buttercup', 'daisy', 'pink'][i % 3] });
+    for (let i = 0; i < 7; i++) { const g = i * 0.9 + rand() * 0.4; rocks.push({ ...isle(g, 0.98 + rand() * 0.1), s: 0.25 + rand() * 0.45, yaw: rand() * TAU }); }
+    for (let i = 0; i < 26; i++) { const g = Math.floor(i / 5) * 1.31 + rand() * 0.42; reeds.push({ ...isle(g, 0.97 + rand() * 0.16), s: 0.6 + rand() * 0.4, yaw: rand() * TAU }); }
+    yield;
+    // Reeds stand in beds round the shore, thick in the middle and thin at the ends.
+    const beds = Math.max(9, Math.round(L.length / 11));
+    for (let k = 0; k < beds; k++) {
+      const at0 = (k + 0.2 + rand() * 0.6) / beds, wide = 0.010 + rand() * 0.016, n = 10 + Math.floor(rand() * 16);
+      for (let i = 0; i < n; i++) {
+        const u = at0 + (rand() + rand() - 1) * wide, g0 = lanePoint(u, 0), g = Math.atan2(g0.x / L.aC, g0.z / bC), p = lanePoint(u, L.shore(g) + (rand() + rand() - 1.35) * 0.75);
+        if (p.z > 0 && Math.abs(p.x) < 13.5) continue; // keep the quay and its view clear
+        reeds.push({ x: p.x, z: p.z, y: L.bedHeight(p.x, p.z), s: 0.62 + rand() * 0.45, yaw: rand() * TAU });
+      }
+    }
+    for (let i = 0; i < 46; i++) { // stones half awash
+      const u = rand(), g0 = lanePoint(u, 0), g = Math.atan2(g0.x / L.aC, g0.z / bC), p = lanePoint(u, L.shore(g) + rand() * 0.9 - 0.45); if (p.z > 0 && Math.abs(p.x) < 11.5) continue;
+      rocks.push({ x: p.x, z: p.z, y: L.bedHeight(p.x, p.z) - 0.03, s: 0.14 + rand() ** 2 * 0.5, yaw: rand() * TAU });
+    }
+    yield;
+    // Lily pads are the lane rails: clusters along both edges, broken here and there.
+    const rail = Math.round(L.length / 1.25);
+    for (const side of [-1, 1]) for (let i = 0; i < rail; i++) {
+      const u = (i + rand() * 0.5) / rail, gap = Math.sin(i * 0.53 + side * 2) + Math.sin(i * 0.21 + side); if (gap > 1.25) continue;
+      const p = lanePoint(u, side * (4.78 + (rand() - 0.35) * (side < 0 ? 0.5 : 0.3))); if (Math.abs(p.x) < 1.3 && p.z > 0) continue;
+      lilies.push({ x: p.x, z: p.z, y: 0, s: 0.72 + rand() * 0.38, yaw: rand() * TAU });
+      if (i % 3 === 0) lotus.push({ x: p.x + 0.12, z: p.z + 0.1, y: 0.0, s: 0.85 + rand() * 0.5, yaw: rand() * TAU });
+    }
+    for (let k = 0; k < 9; k++) { // gardens on the still water inside the loop
+      const g = k / 9 * TAU + rand() * 0.4, e = 0.62 + rand() * 0.22, cx = Math.cos(g) * innerA * e, cz = Math.sin(g) * innerB * e, n = 5 + Math.floor(rand() * 7);
+      for (let i = 0; i < n; i++) { const q = i * 2.39996, d = 0.55 * Math.sqrt(i), x = cx + Math.cos(q) * d, z = cz + Math.sin(q) * d; if (Math.hypot((x - island.x) / island.rx, (z - island.z) / island.rz) < 1.15 || L.lateral(x, z) > -5.4) continue; lilies.push({ x, z, y: 0, s: 0.8 + rand() * 0.55, yaw: rand() * TAU }); if (rand() < 0.42) lotus.push({ x: x + 0.1, z, y: 0, s: 1 + rand() * 0.6, yaw: rand() * TAU }); }
+    }
+    for (let z = bC - 4.55; z <= bC + 4.75; z += 0.30) floats.push({ x: 0, z, y: 0, s: 1, yaw: 0 });
+    stand(prop('rowboat-a', createRowboat), -island.rx * 1.12 - 1.1, LAKE_LEVEL, island.rz * 0.35, 0.35);
+    stand(prop('rowboat-b', () => createRowboat({ paint: 0x4a87a6, seed: 73 })), island.rx * 0.95 + 1.4, LAKE_LEVEL, -island.rz * 0.72, -0.9);
+  }
+  yield;
+  for (let i = lake ? 6 : 0; i < 22; i++) { // drifts of wild flowers
     const inside = i < 6, g = rand() * TAU, k = inside ? 0.35 + rand() * 0.45 : 1.12 + rand() * 0.5;
     const cx = Math.cos(g) * (inside ? innerA : outerA) * k, cz = Math.sin(g) * (inside ? innerB : outerB) * k, kind = ['daisy', 'buttercup', 'poppy', 'lavender', 'pink'][i % 5];
     for (let j = 0; j < 15; j++) {
@@ -213,23 +297,27 @@ function* buildLayout(L, trackScale, ground, prop) {
       flowers.push({ x, y: groundHeight(x, z), z, s: 0.8 + rand() * 0.6, yaw: h, kind });
     }
   }
-  for (let i = 0; i < 9; i++) { const g = i / 9 * TAU + rand() * 0.5; rocks.push({ x: pond.x + Math.cos(g) * pond.rx * 1.16, y: -0.08, z: pond.z + Math.sin(g) * pond.rz * 1.18, s: 0.25 + rand() * 0.4, yaw: rand() * TAU }); }
+  if (!lake) for (let i = 0; i < 9; i++) { const g = i / 9 * TAU + rand() * 0.5; rocks.push({ x: pond.x + Math.cos(g) * pond.rx * 1.16, y: -0.08, z: pond.z + Math.sin(g) * pond.rz * 1.18, s: 0.25 + rand() * 0.4, yaw: rand() * TAU }); }
   for (let i = 0, k = 0; i < 200 && k < 16; i++) { const g = rand() * TAU, e = 0.8 + rand() * 0.9, x = Math.cos(g) * e * flatA, z = Math.sin(g) * e * flatB; if (!free(x, z, 0.7)) continue; rocks.push({ ...put(x, z, 0.6), s: 0.35 + rand() * 0.8, yaw: rand() * TAU }); k++; }
   yield;
-  const plants = createVegetation({ trees, bushes, flowers, rocks }); group.add(plants.group);
+  const plants = createVegetation({ trees, bushes, flowers, rocks, reeds, lilies, lotus, floats }); group.add(plants.group);
 
-  return { L, trackScale, group, standing, lamps };
+  return { L, key, group, standing, lamps };
 }
 
-/** One course per page. relayout() changes its length; the sky, lights, grass,
- *  props and every compiled shader stay. */
-export function createDirtWorld({ trackScale = 1, renderer, hour = localHour() } = {}) {
+const sameCourse = (p, q) => Boolean(p && q) && p.trackScale === q.trackScale && p.lake === q.lake;
+
+/** One valley per page. relayout() changes the course or its length; the sky,
+ *  lights, grass, props and every compiled shader stay. */
+export function createCourse({ trackScale = 1, raceType = 'mobu', renderer, hour = localHour() } = {}) {
   const scene = new THREE.Scene();
   scene.userData.edition = 'classic';
   const day = createDaylight(scene, renderer, { radius: 620, fogFar: 430 });
   const course = courseUniforms(), ground = groundMaterial(course), pondMesh = createPond(course), pool = createInstancePool();
+  const bed = lakeBedMaterial(), ripples = createRipples(renderer), lake = createWater({ ripples }), spray = createSpray();
+  bed.userData.shared = lake.mesh.material.userData.shared = true;
   ground.userData.shared = pondMesh.material.userData.shared = true;
-  scene.add(pondMesh);
+  scene.add(pondMesh, lake.mesh, spray.mesh);
   const made = new Map();
   const prop = (name, make) => { if (!made.has(name)) made.set(name, make()); return made.get(name); };
 
@@ -237,7 +325,8 @@ export function createDirtWorld({ trackScale = 1, renderer, hour = localHour() }
   const terrain = (p) => {
     const e = length(p.div(course.flat));
     const roll = sin(p.x.mul(0.043).add(1.7)).mul(cos(p.y.mul(0.037).sub(0.6))).add(sin(p.x.mul(0.012).sub(p.y.mul(0.017)).add(3.4)).mul(0.55)).add(sin(p.x.add(p.y).mul(0.021).add(1.2)).mul(0.3));
-    return smoothstep(0, 1, clamp(e.sub(1).div(1.15), 0, 1)).mul(roll.add(course.rise)).sub(0.015);
+    const isle = length(p.sub(course.island.xy).div(course.island.zw)), mound = float(LAKE_LEVEL + 0.75).sub(isle.mul(isle).mul(0.75));
+    return smoothstep(0, 1, clamp(e.sub(1).div(1.15), 0, 1)).mul(roll.add(course.rise)).add(mound.mul(step(isle, 1)).mul(course.lake)).sub(0.015);
   };
   const grass = createGrass({ course, terrain });
   scene.add(grass.mesh);
@@ -248,7 +337,8 @@ export function createDirtWorld({ trackScale = 1, renderer, hour = localHour() }
   const dust = createDust(scene);
 
   let live = null, pending = null;
-  const begin = (scale) => (pending?.scale === scale ? pending : (pending = { scale, steps: buildLayout(dirtLayout(scale), scale, ground, prop), result: null }));
+  const keyFor = (scale, type) => ({ trackScale: scale, lake: type === 'lake' });
+  const begin = (key) => (sameCourse(pending?.key, key) ? pending : (pending = { key, steps: buildLayout(key.lake ? lakeLayout(key.trackScale) : courseLayout(key.trackScale), key, { ground, bed }, prop), result: null }));
   /** Work on a layout until `budget` ms have passed; true once it is complete. */
   function advance(job, budget = Infinity) {
     const until = performance.now() + budget;
@@ -263,32 +353,46 @@ export function createDirtWorld({ trackScale = 1, renderer, hour = localHour() }
     day.setHour(h, opts);
     lampField.on.value = day.state.night;
     for (const l of gateLights) l.intensity = 15 * day.state.night;
+    lake.setEnvironment(scene.environment);
   }
 
+  const focus = new THREE.Vector2(), look = new THREE.Vector3(); let lastFrame = 0;
   const world = {
-    scene, day, setHour, photoreal: true,
-    get trackScale() { return live?.trackScale; },
-    createTrail: (seed) => dust.trail(seed),
-    setDetail(q) { grass.setDensity({ cinematic: 1, balanced: 0.8, speed: 0.35 }[q] ?? 1); },
+    scene, day, setHour, photoreal: true, waterLevel: LAKE_LEVEL,
+    get trackScale() { return live?.key.trackScale; },
+    get raceType() { return live?.key.lake ? 'lake' : 'mobu'; },
+    createTrail: (seed) => (live.key.lake ? wake(ripples, spray, seed) : dust.trail(seed)),
+    setDetail(q) { grass.setDensity({ cinematic: 1, balanced: 0.8, speed: 0.35 }[q] ?? 1); lake.setDetail(q); },
     animate(t, camera) {
       dust.update(t); if (camera) grass.follow(camera);
+      const now = performance.now() / 1000, dt = now - lastFrame; lastFrame = now;
+      if (live.key.lake) {
+        waterClock.value = t;
+        if (camera) { // simulate the water in front of the lens
+          camera.getWorldDirection(look); const down = Math.min(26, camera.position.y / Math.max(0.12, -look.y)), flat = Math.hypot(look.x, look.z) || 1, ahead = Math.min(22, down * flat);
+          focus.set(camera.position.x + look.x / flat * ahead, camera.position.z + look.z / flat * ahead);
+        }
+        ripples.step(dt, t, focus);
+      }
       for (const { item } of live.standing) item.animate?.(t);
     },
     /** Build a layout in the gaps between frames. Resolves true when it is ready
      *  to go live, false if another length was asked for meanwhile. */
-    async prepare(scale) {
-      if (live?.trackScale === scale) { pending = null; return true; }
-      const job = begin(scale);
+    async prepare(scale, type = world.raceType) {
+      const key = keyFor(scale, type);
+      if (sameCourse(live?.key, key)) { pending = null; return true; }
+      const job = begin(key);
       while (!advance(job, 5)) {
         await new Promise((r) => { setTimeout(r, 12); });
-        if (pending !== job) return live?.trackScale === scale;
+        if (pending !== job) return sameCourse(live?.key, key);
       }
       return true;
     },
     /** Go live now, finishing whatever preparation is still outstanding. */
-    relayout(scale) {
-      if (live?.trackScale === scale) return;
-      const job = begin(scale); advance(job); pending = null;
+    relayout(scale, type = world.raceType) {
+      const key = keyFor(scale, type);
+      if (sameCourse(live?.key, key)) return;
+      const job = begin(key); advance(job); pending = null;
       const old = live, { L, group, standing, lamps } = job.result;
       live = job.result;
       if (old) scene.remove(old.group);
@@ -296,6 +400,8 @@ export function createDirtWorld({ trackScale = 1, renderer, hour = localHour() }
       for (const { item, x, y, z, yaw } of standing) { item.group.position.set(x, y, z); item.group.rotation.y = yaw; group.add(item.group); }
       scene.add(group);
       course.set(L); pondMesh.userData.place(L.pond);
+      pondMesh.visible = dust.mesh.visible = !key.lake; lake.mesh.visible = spray.mesh.visible = key.lake;
+      lake.place(L.aC + 6.9, L.bC + 6.9);
       lampField.radii.value.set(L.aC, L.bC); lampField.length.value = L.length; lampField.count.value = lamps; lampField.lateral.value = -6.3;
       for (const l of gateLights) l.position.set(0.4, 2.35, L.bC + l.userData.d);
       Object.assign(world, { group, lanePoint: L.lanePoint, groundHeight: L.groundHeight, track: { a: L.a, b: L.b, laneWidth: L.laneWidth, lanes: L.lanes, length: L.length, outerZ: L.outerZ } });
@@ -304,7 +410,7 @@ export function createDirtWorld({ trackScale = 1, renderer, hour = localHour() }
     },
     dispose() { day.dispose?.(); },
   };
-  world.relayout(trackScale);
+  world.relayout(trackScale, raceType);
   setHour(hour, { force: true });
   return world;
 }
