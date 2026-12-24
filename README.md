@@ -50,7 +50,8 @@ Open http://localhost:3000 for a complete private race in the current tab. Open 
 
 ### Mid-Autumn Festival edition 🏮
 
-Open **http://localhost:3000/moon** (also `/moon/`) for a private **Tết Trung Thu** race:
+Open **http://localhost:3000/moon** (also `/moon/`) for a private **Tết Trung Thu** race.
+The welcome card does not link to it for now (`#editionLink` is hidden outside `/moon`):
 - A silver full moon, starry night, warm house windows, and swaying lantern garlands around the track and audience.
 - Goats and feathered coconut palms replace sheep and pines **only in the Moon edition**. House window facades face the track in both editions.
 - Land-racing Mobus keep their random clothes and carry seeded Vietnamese paper lanterns: star, bunny, rooster, fish, boat, pig, butterfly, Mobu, airplane, lotus, and dragon. Deep translucent paper sides reveal a warm inner glow, and the Mobu lantern has curved smiling lips.

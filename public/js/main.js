@@ -42,6 +42,7 @@ if (isMoonRace) {
   $('congratsTitle').textContent = '🥮 Winner 🥮';
   $('editionLink').textContent = '☀️ Back to the daytime edition';
   $('editionLink').href = '/';
+  $('editionLink').hidden = false; // the way back; nothing links here from the other editions
 }
 const raceTypeInputs = [...document.querySelectorAll('input[name="raceType"]')];
 const el = {
