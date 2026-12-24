@@ -7,7 +7,8 @@ import {
   texture, time, uv, vec3, vec4,
 } from 'three/tsl';
 import { dayUniforms } from '../engine/daylight.js';
-import { displaced } from '../engine/tsl.js';
+import { displaced, noise } from '../engine/tsl.js';
+import { season, snowed, SNOW } from '../engine/season.js';
 import { waveAt, LAKE_LEVEL } from './water.js';
 import { pbr } from '../engine/textures.js';
 
@@ -82,6 +83,25 @@ function paintBroadCluster(g, S, seed, { count, len, wid, serrate }) {
     paintLeaf(g, c + Math.cos(a) * d, c + Math.sin(a) * d, l, wid * S * r.range(0.85, 1.15), dir,
       r.range(62, 96), lerp(34, 74, depth) + r.range(-7, 10), serrate);
   }
+}
+
+/** Winter crowns: a spray of bare twigs, each with a line of rime along its top. */
+function paintTwigs(g, S, seed, leaves = 0) {
+  const r = prng(seed), c = S / 2; g.lineCap = 'round';
+  const strokes = [];
+  const grow = (x, y, a, l, w) => {
+    const n = 4; let px = x, py = y;
+    for (let i = 0; i < n; i++) {
+      a += r.range(-0.22, 0.22); const qx = px + Math.cos(a) * l / n, qy = py + Math.sin(a) * l / n;
+      if (Math.hypot(qx - c, qy - c) > S * 0.48) return; strokes.push([px, py, qx, qy, w * (1 - i / n * 0.4)]);
+      if (w > S * 0.0036 && r() < 0.85) grow(qx, qy, a + (r() < 0.5 ? -1 : 1) * r.range(0.35, 0.95), l * r.range(0.45, 0.7), w * 0.62);
+      px = qx; py = qy;
+    }
+  };
+  for (let i = 0; i < 11; i++) grow(c + r.range(-0.1, 0.1) * S, c + r.range(-0.1, 0.1) * S, (i / 11) * TAU + r.range(-0.2, 0.2), S * r.range(0.32, 0.46), S * 0.0125);
+  for (const [x, y, u, v, w] of strokes) { g.strokeStyle = `hsl(${r.range(18, 32)} ${r.range(12, 24)}% ${r.range(24, 40)}%)`; g.lineWidth = Math.max(2.2, w); g.beginPath(); g.moveTo(x, y); g.lineTo(u, v); g.stroke(); }
+  for (const [x, y, u, v, w] of strokes) if (r() < 0.72) { g.strokeStyle = `hsl(210 30% ${r.range(86, 97)}%)`; g.lineWidth = Math.max(1.6, w * 0.7); g.beginPath(); g.moveTo(x, y - w * 0.35); g.lineTo(u, v - w * 0.35); g.stroke(); }
+  for (let i = 0; i < leaves; i++) { const a = r() * TAU, d = Math.sqrt(r()) * S * 0.38; paintLeaf(g, c + Math.cos(a) * d, c + Math.sin(a) * d, S * 0.075, S * 0.026, r() * TAU, r.range(20, 32), r.range(38, 56), 0.4); }
 }
 
 function paintPineSprig(g, S, seed) {
@@ -642,17 +662,22 @@ function transmission(albedo) {
   return albedo.mul(vec3(1.15, 1.1, 0.55)).mul(vec3(dayUniforms.sunColor)).mul(toward.add(behind)).mul(day.mul(day));
 }
 
-function foliageMaterial(map, { sway = 0.05, far = false } = {}) {
+function foliageMaterial(map, { sway = 0.05, far = false, laden = 0 } = {}) {
   const m = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide, roughness: 0.92, metalness: 0, vertexColors: true });
   const t = texture(map, uv());
   const tint = attribute('iTint', 'vec3');
   const solid = uv().x.lessThan(-0.5);
-  const rgb = far ? select(solid, vec3(1), t.rgb.mul(tint)) : t.rgb.mul(tint);
+  let rgb = far ? select(solid, vec3(1), t.rgb.mul(tint)) : t.rgb.mul(tint);
+  if (laden) { // snow lies along the boughs, heaviest where they face the sky
+    const p = positionWorld, clot = noise(p.xz.mul(0.31).add(p.y.mul(0.43))).r.mul(0.65).add(noise(p.xz.mul(1.7).add(p.y.mul(1.1))).g.mul(0.35));
+    const cover = smoothstep(0.50, 0.68, clot.add(normalWorldGeometry.y.mul(0.22)).add(t.g.mul(0.10)).add(laden - 0.5)).toVar();
+    const white = mix(rgb, vec3(...SNOW).mul(1.12), cover.mul(0.94)); rgb = far ? select(solid, rgb, white) : white;
+  }
   m.colorNode = vec4(rgb, far ? select(solid, float(1), t.a) : t.a);
   m.alphaTest = 0.5;
   // Bent normals are authored per vertex; do not flip them on back faces.
   m.normalNode = normalViewGeometry;
-  m.emissiveNode = transmission(rgb.mul(attribute('color', 'vec3')));
+  m.emissiveNode = season.winter ? rgb.mul(attribute('color', 'vec3')).mul(vec3(dayUniforms.haze)).mul(vec3(0.05, 0.07, 0.10)) : transmission(rgb.mul(attribute('color', 'vec3')));
   m.envMapIntensity = 0.8;
   m.positionNode = windNode(sway, far ? 0 : 0.016);
   return m;
@@ -672,7 +697,7 @@ function barkMaterial(birchMap) {
   }
   m.normalMap = bark.normalMap;
   m.positionNode = windNode(0.05, 0);
-  return m;
+  return snowed(m, { from: 0.12, to: 0.5 });
 }
 
 function rockMaterial() {
@@ -688,6 +713,7 @@ function rockMaterial() {
   const patch = sin(positionWorld.x.mul(5.3).add(sin(positionWorld.z.mul(4.1)).mul(2))).mul(sin(positionWorld.z.mul(6.7).add(positionWorld.y.mul(5))));
   const fray = grain.g.sub(0.15).mul(2.2).add(base.g.sub(0.2).mul(1.4));
   const moss = smoothstep(0.82, 1.08, normalWorldGeometry.y.add(patch.mul(0.32)).add(fray.mul(0.45)));
+  if (season.winter) { m.colorNode = vec4(base, 1); m.roughnessNode = null; return snowed(m, { from: 0.25, to: 0.6 }); }
   m.colorNode = vec4(mix(base, grain.mul(vec3(0.75, 0.98, 0.45)), moss.mul(0.8)), 1);
   return m;
 }
@@ -723,6 +749,8 @@ const TINTS = {
   rock: [0xd8d2c6, 0xbfbcb4, 0xcabfae],
   flower: { daisy: 0xf6f2e6, buttercup: 0xffc81e, poppy: 0xd8351f, lavender: 0x9a72d6, pink: 0xf08bb0 },
 };
+const BARE = { oak: [0xffffff, 0xeae2da, 0xf4eee8], birch: [0xfff4ec, 0xf2e2d8], autumn: [0xffe9d8, 0xf0d9c6] };
+const tintsOf = (kind) => (season.winter && BARE[kind]) || TINTS[kind];
 const FLOWER_KINDS = Object.keys(TINTS.flower);
 const hash = (i, p) => { const v = Math.sin((p.x || 0) * 12.9898 + (p.z || 0) * 78.233 + i * 3.7) * 43758.5453; return v - Math.floor(v); };
 
@@ -737,7 +765,13 @@ export function createVegetation({ trees = [], bushes = [], flowers = [], rocks 
   const geometries = new Set(), meshes = [];
   const lazy = (key, make) => once(key, () => share(make()));
   const tex = (key, make) => lazy(`tex:${key}`, make);
-  const leafTex = {
+  if (season.winter) { flowers = []; lilies = []; lotus = []; floats = []; trees = trees.map((p, i) => (p.kind !== 'pine' && hash(i, p) < 0.5 ? { ...p, kind: 'pine' } : p)); }
+  const leafTex = season.winter ? {
+    oak: () => tex('oak', () => cutoutTexture((g, S) => paintTwigs(g, S, 11))),
+    birch: () => tex('birch', () => cutoutTexture((g, S) => paintTwigs(g, S, 23, 5))),
+    pine: () => tex('pine', () => cutoutTexture((g, S) => paintPineSprig(g, S, 41))),
+    bush: () => tex('bush', () => cutoutTexture((g, S) => paintBroadCluster(g, S, 11, { count: 88, len: 0.155, wid: 0.045, serrate: 0.3 }))),
+  } : {
     oak: () => tex('oak', () => cutoutTexture((g, S) => paintBroadCluster(g, S, 11, { count: 88, len: 0.155, wid: 0.045, serrate: 0.3 }))),
     birch: () => tex('birch', () => cutoutTexture((g, S) => paintBroadCluster(g, S, 23, { count: 90, len: 0.12, wid: 0.042, serrate: 0.14 }))),
     pine: () => tex('pine', () => cutoutTexture((g, S) => paintPineSprig(g, S, 41))),
@@ -776,7 +810,7 @@ export function createVegetation({ trees = [], bushes = [], flowers = [], rocks 
   const seen = {};
   trees.forEach((p, i) => {
     const kind = TINTS[p.kind] ? p.kind : 'oak';
-    const tint = pick(TINTS[kind], i + 1, p);
+    const tint = pick(tintsOf(kind), i + 1, p);
     if (p.far) {
       if (kind === 'pine') push('far:pine', { p, i, tint, height: 4.5 });
       else push('far:broad', { p, i, tint, height: 4.4, sx: kind === 'birch' ? 0.66 : 1 });
@@ -792,21 +826,21 @@ export function createVegetation({ trees = [], bushes = [], flowers = [], rocks 
     if (shape === 'far') {
       const isPine = variant === 'pine';
       const g = lazy(`geo:${key}`, isPine ? farPine : farBroadleaf);
-      const mat = lazy(`far:${key}`, () => foliageMaterial(leafTex[isPine ? 'pine' : 'oak'](), { far: true }));
+      const mat = lazy(`far:${key}`, () => foliageMaterial(leafTex[isPine ? 'pine' : 'oak'](), { far: true, laden: season.winter ? (isPine ? 0.50 : 0.46) : 0 }));
       instances(`far-${variant}`, g, mat, items, { cast: false });
       continue;
     }
     const tree = once(`tree:${key}`, () => (shape === 'pine' ? pine(301 + Number(variant) * 17) : broadleaf((shape === 'oak' ? 101 : 211) + Number(variant) * 7, SPECIES[shape])));
     for (const it of items) it.height = tree.height;
     const bark = lazy(`bark:${shape === 'birch'}`, () => barkMaterial(shape === 'birch' ? tex('birchBark', birchBarkTexture) : null));
-    const foliage = lazy(`leaf:${shape}`, () => foliageMaterial(leafTex[shape](), { sway: shape === 'birch' ? 0.08 : shape === 'pine' ? 0.04 : 0.05 }));
+    const foliage = lazy(`leaf:${shape}`, () => foliageMaterial(leafTex[shape](), { sway: shape === 'birch' ? 0.08 : shape === 'pine' ? 0.04 : 0.05, laden: season.winter ? (shape === 'pine' ? 0.44 : 0.36) : 0 }));
     instances(`${key}-wood`, tree.wood, bark, items);
     instances(`${key}-leaves`, tree.leaves, foliage, items);
   }
 
   if (bushes.length) {
     const g = lazy('geo:bush', bush);
-    instances('bushes', g, lazy('leaf:bush', () => foliageMaterial(leafTex.oak(), { sway: 0.035 })),
+    instances('bushes', g, lazy('leaf:bush', () => foliageMaterial((leafTex.bush ?? leafTex.oak)(), { sway: 0.035, laden: season.winter ? 0.5 : 0 })),
       bushes.map((p, i) => ({ p, i, tint: pick(TINTS.bush, i, p), height: 0.9 })));
   }
   if (flowers.length) {
@@ -817,7 +851,7 @@ export function createVegetation({ trees = [], bushes = [], flowers = [], rocks 
       return { p, i, tint: TINTS.flower[p.kind] ?? TINTS.flower[FLOWER_KINDS[drift]], height: 0.4 };
     }), { cast: false });
   }
-  if (reeds.length) instances('reeds', lazy('geo:reed', reedClump), lazy('reed', () => { const m = flowerMaterial(); m.positionNode = windNode(0.13, 0.012); return m; }),
+  if (reeds.length) instances('reeds', lazy('geo:reed', reedClump), lazy('reed', () => { const m = flowerMaterial(); m.positionNode = windNode(0.13, 0.012); if (season.winter) m.colorNode = vec4(vec3(3.1, 1.35, 3.3), 1); return m; }),
     reeds.map((p, i) => ({ p, i, tint: 0xffffff, height: 1.3 })));
   const afloat = (name, list, make, roughness, tints) => list.length && instances(name, lazy(`geo:${name}`, make), lazy(name, () => floatingMaterial(roughness)),
     list.map((p, i) => ({ p: { ...p, y: LAKE_LEVEL + (p.y ?? 0) }, i, tint: tints[i % tints.length], height: 1 })), { cast: name !== 'lilies' });

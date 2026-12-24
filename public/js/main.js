@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { createWorld } from './environment.js';
 import { createCourse } from './world/course.js';
 import { mobuModel } from './mobu-model.js';
+import { season } from './engine/season.js';
 import { createEngine, createGovernor, QUALITIES } from './engine/pipeline.js';
 import { localHour, dayUniforms } from './engine/daylight.js';
 import { lampField } from './engine/tsl.js';
@@ -17,32 +18,43 @@ import { buildPlan, maxRacersForTime, randomSlots } from './race-plan.js';
 // ---------- DOM ----------
 const $ = (id) => document.getElementById(id);
 const isLiveRace = location.pathname === '/live' || location.pathname === '/live/';
-const isMoonRace = location.pathname === '/moon' || location.pathname === '/moon/';
-const edition = isMoonRace ? 'moon' : 'classic';
+const isMoonRace = /^\/moon\/?$/.test(location.pathname), isWinterRace = /^\/winter\/?$/.test(location.pathname);
+const edition = isMoonRace ? 'moon' : isWinterRace ? 'winter' : 'classic';
+season.winter = isWinterRace; // before anything is built: see engine/season.js
 document.body.classList.toggle('live-race', isLiveRace);
 document.body.classList.toggle('moon-race', isMoonRace);
-if (isMoonRace) {
-  const moonTitle = 'Mid-Autumn Festival Mobu Race 🏮';
-  const moonDescription = 'Celebrate Tết Trung Thu with Mobu Race: a cozy moonlit multiplayer race with glowing Vietnamese lanterns, a harvest moon, and dramatic finishes.';
-  document.title = moonTitle;
-  document.querySelector('meta[name="description"]').content = moonDescription;
-  document.querySelector('meta[property="og:title"]').content = moonTitle;
-  document.querySelector('meta[property="og:description"]').content = moonDescription;
-  document.querySelector('meta[name="twitter:title"]').content = moonTitle;
-  document.querySelector('meta[name="twitter:description"]').content = moonDescription;
-  document.querySelector('meta[name="theme-color"]').content = '#17243d';
-  document.querySelector('link[rel="canonical"]').href = '/moon';
-  $('subtitle').textContent = 'Tết Trung Thu · A little moonlight, a lot of magic.';
-  const mobuCard = document.querySelector('input[value="mobu"]').closest('label');
-  mobuCard.querySelector('.race-type-icon').textContent = '🏮';
-  mobuCard.querySelector('strong').textContent = 'Moonlight Mobu Parade';
-  mobuCard.querySelector('small').textContent = 'Carry a glowing lantern to the finish';
-  document.querySelector('input[value="lake"]').closest('label').querySelector('small').textContent = 'Paddle beneath the harvest moon';
-  $('startBtn').textContent = '🏮 Start race';
-  $('congratsTitle').textContent = '🥮 Winner 🥮';
-  $('editionLink').textContent = '☀️ Back to the daytime edition';
+document.body.classList.toggle('winter-race', isWinterRace);
+/** What each seasonal edition changes on the page. */
+const SKIN = {
+  moon: {
+    title: 'Mid-Autumn Festival Mobu Race 🏮', theme: '#17243d', subtitle: 'Tết Trung Thu · A little moonlight, a lot of magic.',
+    description: 'Celebrate Tết Trung Thu with Mobu Race: a cozy moonlit multiplayer race with glowing Vietnamese lanterns, a harvest moon, and dramatic finishes.',
+    mobu: ['🏮', 'Moonlight Mobu Parade', 'Carry a glowing lantern to the finish'], lake: [null, null, 'Paddle beneath the harvest moon'],
+    start: '🏮 Start race', winner: '🥮 Winner 🥮', back: '☀️ Back to the daytime edition',
+  },
+  winter: {
+    title: 'Mobu Winter Race ⛄', theme: '#dbe8f2', subtitle: 'Fresh snow, warm woollies, fast ducks.',
+    description: 'Race through the snow with Mobu: a snowy countryside dash, duck sleds on a frozen lake, winter woollies, fairy lights and dramatic finishes.',
+    mobu: ['⛄', 'Snowy Mobu Dash', 'Boots on, through the snow to the finish'], lake: ['🛷', 'Frozen Duck Derby', 'Run your duck sled across the ice'],
+    start: '❄️ Start race', winner: '❄️ Winner ❄️', back: '🌿 Back to the everyday edition',
+  },
+}[edition];
+if (SKIN) {
+  document.title = SKIN.title;
+  for (const key of ['meta[name="description"]', 'meta[property="og:description"]', 'meta[name="twitter:description"]']) document.querySelector(key).content = SKIN.description;
+  for (const key of ['meta[property="og:title"]', 'meta[name="twitter:title"]']) document.querySelector(key).content = SKIN.title;
+  document.querySelector('meta[name="theme-color"]').content = SKIN.theme;
+  document.querySelector('link[rel="canonical"]').href = `/${edition}`;
+  $('subtitle').textContent = SKIN.subtitle;
+  for (const type of ['mobu', 'lake']) {
+    const card = document.querySelector(`input[value="${type}"]`).closest('label');
+    ['.race-type-icon', 'strong', 'small'].forEach((part, i) => { if (SKIN[type][i]) card.querySelector(part).textContent = SKIN[type][i]; });
+  }
+  $('startBtn').textContent = SKIN.start;
+  $('congratsTitle').textContent = SKIN.winner;
+  $('editionLink').textContent = SKIN.back;
   $('editionLink').href = '/';
-  $('editionLink').hidden = false; // the way back; nothing links here from the other editions
+  $('editionLink').hidden = false; // the way back
 }
 const raceTypeInputs = [...document.querySelectorAll('input[name="raceType"]')];
 const el = {
@@ -69,7 +81,7 @@ const simpleShadowMaterial = new THREE.MeshBasicMaterial({
   side: THREE.DoubleSide, toneMapped: false,
 });
 simpleShadowMaterial.userData.shared = true;
-const raceAudio = createRaceAudio();
+const raceAudio = createRaceAudio({ ice: isWinterRace });
 refreshSoundButton();
 
 // The camera controls can wrap or grow when fonts load. Reserve their actual
@@ -724,7 +736,7 @@ function refreshSetupUI() {
   const n = state.setup.names.length;
   refreshNameCount(state.setup.names);
   const plural = n === 1 ? '' : 's';
-  const course = state.setup.raceType === 'lake' ? '🦆 Lake Duck Derby'
+  const course = SKIN?.[state.setup.raceType][1] ? SKIN[state.setup.raceType].slice(0, 2).join(' ') : state.setup.raceType === 'lake' ? '🦆 Lake Duck Derby'
     : isMoonRace ? '🏮 Moonlight Mobu Parade' : '🏁 Countryside Mobu Dash';
   el.setupInfo.textContent = `${n} racer${plural} signed up · ${state.setup.timeSec}s · ${course}`;
   el.waitingRacers.classList.toggle('hidden', n === 0);
@@ -890,8 +902,8 @@ function buildRaceScene(msg) {
     const seed = Number.isFinite(r.costumeSeed)
       ? r.costumeSeed >>> 0
       : costumeSeedFromText(r.id + '|' + r.name);
-    const character = raceType === 'lake' ? createDuckBoat({ seed, lod: largeField ? 1 : 0, costume: costumeFromSeed(seed), waterLevel: world.waterLevel })
-      : createMobu({ lod: largeField ? 1 : 0, costume: costumeFromSeed(seed), ...(isMoonRace ? { lanternSeed: seed } : {}) });
+    const character = raceType === 'lake' ? createDuckBoat({ seed, lod: largeField ? 1 : 0, costume: costumeFromSeed(seed, isWinterRace), waterLevel: world.waterLevel })
+      : createMobu({ lod: largeField ? 1 : 0, costume: costumeFromSeed(seed, isWinterRace), ...(isMoonRace ? { lanternSeed: seed } : {}) });
     const { group, animate } = character;
     if (useSimpleShadows) {
       group.traverse((o) => {
@@ -914,7 +926,7 @@ function buildRaceScene(msg) {
       simpleShadow: useSimpleShadows ? makeSimpleGroundShadow(group, raceType) : null,
       sepLat: lateral, lateralVelocity: 0,
       phase: (seed >>> 0) / 4294967296 * Math.PI * 2,
-      trail: world.createTrail?.(seed) ?? createSurfaceTrail(scene, raceType === 'lake', seed),
+      trail: world.createTrail?.(seed, character) ?? createSurfaceTrail(scene, raceType === 'lake' && !isWinterRace, seed),
       coastMeters: 1, coastDur: 2.4, coastFrac: 0,
       progress: 0, finished: false, finishElapsed: null,
     });

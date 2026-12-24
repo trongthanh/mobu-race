@@ -32,6 +32,10 @@ const routeMetadata = {
     title: 'Mid-Autumn Festival Mobu Race 🏮',
     description: 'Celebrate Tết Trung Thu with Mobu Race: a cozy moonlit multiplayer race with glowing Vietnamese lanterns, a harvest moon, and dramatic finishes.',
   },
+  winter: {
+    title: 'Mobu Winter Race ⛄',
+    description: 'Race through the snow with Mobu: a snowy countryside dash, duck sleds on a frozen lake, winter woollies, fairy lights and dramatic finishes.',
+  },
 };
 
 function setMeta(html, attribute, key, value) {

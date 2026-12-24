@@ -9,6 +9,7 @@ import {
 } from 'three/tsl';
 import { pbr } from '../engine/textures.js';
 import { dayUniforms } from '../engine/daylight.js';
+import { season, SNOW } from '../engine/season.js';
 import { LAKE_LEVEL, waterClock } from './water.js';
 import { ghostly, noise, displaced, courseCoords, lampLight } from '../engine/tsl.js';
 
@@ -184,7 +185,8 @@ export function createGrass({ course, terrain, count = 26000, half = 30 }) {
     const offPond = smoothstep(1.16, 1.36, length(p.sub(course.pond.xy).div(course.pond.zw)).add(ragged.mul(0.06)));
     const grow = offCourse.mul(offRoad).mul(offPond).mul(smoothstep(1, 0.80, away));
     const tall = mix(0.17, 0.46, smoothstep(0.25, 0.75, meso.g.mul(0.6).add(macro.a.mul(0.4)))).mul(sd.w.mul(0.6).add(0.7)).mul(smoothstep(4.8, 8.0, abs(c.x)).mul(0.45).add(0.55));
-    const h = tall.mul(grow);
+    // In winter only the tallest stalks stand clear of the snow, in scattered tussocks.
+    const h = season.winter ? tall.mul(grow).mul(smoothstep(0.50, 0.72, meso.r.mul(0.6).add(sd.w.mul(0.32)))).mul(0.85) : tall.mul(grow);
     const a = sd.z.mul(TAU), ca = cos(a), sa = sin(a), g = positionGeometry;
     // Blades fatten with distance so the meadow never dissolves into sparkle.
     const eye = length(vec3(p.x, 0, p.y).sub(cameraPosition));
@@ -204,7 +206,8 @@ export function createGrass({ course, terrain, count = 26000, half = 30 }) {
   const dry = vec3(0.34, 0.29, 0.11);
   const tone = mix(lush, dry, smoothstep(0.58, 0.86, macro.g.mul(0.65).add(meso.r.mul(0.35))).mul(0.55).add(step(0.93, blade.z.add(sd.w.mul(0.5))).mul(0.3))).toVarying('grassTone');
   const root = blade.x.toVarying('grassT');
-  const albedo = tone.mul(mix(0.42, 1.65, root)).mul(sd.w.mul(0.35).add(0.82).toVarying('grassV'));
+  const straw = mix(vec3(0.36, 0.28, 0.145), vec3(...SNOW), root.mul(root).mul(0.75)); // dead stalks with frosted tips
+  const albedo = season.winter ? straw.mul(sd.w.mul(0.3).add(0.85).toVarying('grassV')) : tone.mul(mix(0.42, 1.65, root)).mul(sd.w.mul(0.35).add(0.82).toVarying('grassV'));
   m.colorNode = vec4(albedo, 1);
   // Lit mostly as the ground beneath it, which keeps a million blades calm.
   const nrm = normalize(vec3(sin(sd.z.mul(TAU)).mul(0.28).add(blade.y.mul(0.22)), 1, cos(sd.z.mul(TAU)).mul(0.28))).toVarying('grassN');
@@ -224,12 +227,12 @@ export function createGrass({ course, terrain, count = 26000, half = 30 }) {
       const flat = Math.hypot(dir.x, dir.z) || 1, reach = half * (0.25 + 0.38 * flat);
       centre.value.set(camera.position.x + dir.x / flat * reach, camera.position.z + dir.z / flat * reach);
     },
-    setDensity(k) { geo.instanceCount = Math.max(1, Math.round(count * k)); },
+    setDensity(k) { geo.instanceCount = Math.max(1, Math.round(count * k * (season.winter ? 0.55 : 1))); },
   };
 }
 
 // ---------------------------------------------------------------- pond
-export function createPond(course) {
+export function createPond(course, material = null) {
   const m = new THREE.MeshPhysicalNodeMaterial({ metalness: 0, roughness: 0.06, transparent: true });
   const p = positionWorld.xz;
   const a = noise(p.mul(0.11).add(vec2(time.mul(0.011), time.mul(0.007)))), b = noise(p.mul(0.27).sub(vec2(time.mul(0.016), time.mul(0.010))));
@@ -244,7 +247,7 @@ export function createPond(course) {
   m.opacityNode = clamp(smoothstep(1.13, 0.98, e).mul(mix(0.55, 0.93, deep)).add(fresnel.mul(smoothstep(1.12, 1.04, e))), 0, 0.98);
   m.specularIntensity = 1; m.ior = 1.33;
   m.envMapIntensity = 1.3;
-  const mesh = new THREE.Mesh(new THREE.CircleGeometry(1.14, 72), m);
+  const mesh = new THREE.Mesh(new THREE.CircleGeometry(1.14, 72), material ?? m);
   mesh.name = 'pond'; mesh.rotation.x = -Math.PI / 2; mesh.receiveShadow = true;
   mesh.userData.place = ({ x, z, rx, rz }) => { mesh.scale.set(rx, rz, 1); mesh.position.set(x, -0.07, z); };
   return mesh;
@@ -253,7 +256,7 @@ export function createPond(course) {
 // ---------------------------------------------------------------- dust
 /** One draw for every racer's kicked-up dust. Puffs age on the GPU; the CPU only
  *  writes a slot when a foot lands. */
-export function createDust(scene, size = 640) {
+export function createDust(scene, { size = 640, tint = [0.62, 0.45, 0.30], density = 0.24 } = {}) {
   const quad = new THREE.PlaneGeometry(1, 1);
   const geo = new THREE.InstancedBufferGeometry(); geo.setIndex(quad.index);
   geo.setAttribute('position', quad.attributes.position); geo.setAttribute('uv', quad.attributes.uv); geo.setAttribute('normal', quad.attributes.normal);
@@ -270,15 +273,15 @@ export function createDust(scene, size = 640) {
   const q = uv().sub(0.5), puff = noise(uv().mul(0.16).add(vec2(fract(B.x.mul(3.1)), fract(B.z.mul(2.7)))).add(k.mul(0.02))).r;
   const alpha = smoothstep(0.5, 0.12, length(q).add(puff.sub(0.5).mul(0.42)));
   const lit = vec3(dayUniforms.sunColor).mul(float(1).sub(dayUniforms.night)).mul(0.62).add(vec3(dayUniforms.haze).mul(0.45));
-  m.colorNode = vec3(0.62, 0.45, 0.30).mul(lit.mul(0.7).add(lampLight(positionWorld, vec3(0, 1, 0)).mul(0.6)));
-  m.opacityNode = alpha.mul(float(1).sub(k).pow(1.6)).mul(smoothstep(0, 0.05, k)).mul(0.24);
+  m.colorNode = vec3(...tint).mul(lit.mul(0.7).add(lampLight(positionWorld, vec3(0, 1, 0)).mul(0.6)));
+  m.opacityNode = alpha.mul(float(1).sub(k).pow(1.6)).mul(smoothstep(0, 0.05, k)).mul(density);
   const mesh = new THREE.Mesh(geo, m);
   mesh.name = 'dust'; mesh.frustumCulled = false; mesh.renderOrder = 5;
   scene.add(mesh);
   let cursor = 0;
-  function emit(t, x, z, vx, vy, vz, scale) {
+  function emit(t, x, z, vx, vy, vz, scale, y = 0.07) {
     const i = cursor++ % size;
-    born.setXYZW(i, x, 0.07, z, t); kick.setXYZW(i, vx, vy, vz, scale);
+    born.setXYZW(i, x, y, z, t); kick.setXYZW(i, vx, vy, vz, scale);
     born.needsUpdate = kick.needsUpdate = true;
   }
   /** Per-racer emitter with the same surface as createSurfaceTrail(). */
@@ -300,5 +303,5 @@ export function createDust(scene, size = 640) {
       dispose() {},
     };
   }
-  return { mesh, trail, update: (t) => { now.value = t; } };
+  return { mesh, trail, emit, update: (t) => { now.value = t; } };
 }

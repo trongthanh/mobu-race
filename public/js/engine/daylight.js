@@ -6,6 +6,7 @@ import {
   exp, max, dot, normalize, positionLocal, time, hash, sin, attribute, clamp, uv, length,
 } from 'three/tsl';
 import { ghostly, softShadowFilter } from './tsl.js';
+import { season } from './season.js';
 import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
 import { SunLight } from 'three/addons/lights/SunLight.js';
 import { SunLightNode } from 'three/addons/lights/SunLightNode.js';
@@ -26,7 +27,7 @@ export function sunDirection(hour, date = new Date(), out = new THREE.Vector3())
   const declination = -0.4093 * Math.cos((2 * Math.PI / 365) * (day + 10));
   const h = (hour - 12) * Math.PI / 12;
   const sinEl = Math.sin(LATITUDE) * Math.sin(declination) + Math.cos(LATITUDE) * Math.cos(declination) * Math.cos(h);
-  const el = Math.min(Math.asin(clampN(sinEl, -1, 1)), 0.98);
+  const el = Math.min(Math.asin(clampN(sinEl, -1, 1)), season.winter ? 0.46 : 0.98); // a winter sun stays low
   const az = Math.atan2(Math.sin(h), Math.cos(h) * Math.sin(LATITUDE) - Math.tan(declination) * Math.cos(LATITUDE));
   // az: 0 = south, positive = west
   return out.set(-Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
@@ -35,6 +36,7 @@ export function sunDirection(hour, date = new Date(), out = new THREE.Vector3())
 const C = (hex) => new THREE.Color(hex);
 const SUN_LOW = C(0xff8a3d), SUN_MID = C(0xffd3a0), SUN_HIGH = C(0xfff3e2), MOON = C(0x9fb8e8);
 const HAZE_DAY = C(0xb9d2e6), HAZE_GOLD = C(0xe9b48a), HAZE_NIGHT = C(0x0d1626);
+const FROST_DAY = C(0xc6d6e6), FROST_GOLD = C(0xe6bda6), FROST_NIGHT = C(0x141f36);
 
 /** Uniforms shared by materials that must react to the time of day. */
 export const dayUniforms = {
@@ -46,7 +48,7 @@ export const dayUniforms = {
 
 export function createDaylight(scene, renderer, { radius = 700, fogFar = 420 } = {}) {
   if (!renderer.library.getLightNodeClass?.(SunLight)) renderer.library.addLight(SunLightNode, SunLight);
-  const U = dayUniforms;
+  const U = dayUniforms, winter = season.winter;
 
   const sun = new SunLight(0xffffff, 3);
   sun.name = 'sun';
@@ -63,8 +65,8 @@ export function createDaylight(scene, renderer, { radius = 700, fogFar = 420 } =
   const sky = new SkyMesh();
   sky.scale.setScalar(radius * 2);
   sky.frustumCulled = false;
-  sky.cloudCoverage.value = 0.46;
-  sky.cloudDensity.value = 0.42;
+  sky.cloudCoverage.value = winter ? 0.60 : 0.46;
+  sky.cloudDensity.value = winter ? 0.50 : 0.42;
   sky.cloudElevation.value = 0.5;
   sky.cloudScale.value = 0.00016;
   sky.renderOrder = -10;
@@ -182,15 +184,19 @@ export function createDaylight(scene, renderer, { radius = 700, fogFar = 420 } =
     U.sunDir.value.copy(sun.position);
     U.sunColor.value.copy(sun.color);
     U.night.value = nightAmt;
-    U.haze.value.copy(HAZE_DAY).lerp(HAZE_GOLD, golden * 0.85).lerp(HAZE_NIGHT, nightAmt);
+    U.haze.value.copy(winter ? FROST_DAY : HAZE_DAY).lerp(winter ? FROST_GOLD : HAZE_GOLD, golden * (winter ? 0.6 : 0.85)).lerp(winter ? FROST_NIGHT : HAZE_NIGHT, nightAmt);
     const dayLevel = lerp(0.62, 0.9, sstep(el, 0, 0.5));
     U.haze.value.multiplyScalar(lerp(dayLevel, 1, nightAmt));
-    bounceColor.value.setRGB(0.16, 0.17, 0.08).multiplyScalar(lerp(0.05, 1, 1 - nightAmt));
+    bounceColor.value.setRGB(...(winter ? [0.42, 0.47, 0.55] : [0.16, 0.17, 0.08])).multiplyScalar(lerp(0.05, 1, 1 - nightAmt));
 
     // Eyes (and cameras) open up in twilight, before the lamps can carry the scene.
     const twilight = sstep(el, -0.30, 0.02) * (1 - sstep(el, 0.04, 0.22));
     renderer.toneMappingExposure = lerp(lerp(0.94, 1.08, golden), 1.9, nightAmt) * (1 + 0.55 * twilight);
     scene.environmentIntensity = lerp(lerp(0.50, 0.74, golden), 1.5, nightAmt);
+
+    if (winter) { // a white world needs a smaller aperture, by day and under the moon
+      renderer.toneMappingExposure *= lerp(0.70, 0.80, nightAmt); scene.environmentIntensity *= lerp(0.95, 0.85, nightAmt);
+    }
 
     if (force || !(Math.abs(hour - envHour) < 0.04)) {
       envHour = hour;

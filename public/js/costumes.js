@@ -32,7 +32,7 @@ export const DEFAULT_COSTUME = {
 // The body being dressed. A rig may bring its own measurements (`rig.fit`, see
 // FIT in mobu-model.js); without them garments follow the canonical egg.
 const EGG = { radius: radiusAt, headY: HEAD_Y, headR: HEAD_R, eyeX: EYE_X, eyeY: EYE_Y, legZ: 1, sleeve: null, shorts: null };
-let fit = EGG, tucked = false; // tucked: a closed top hides the drawstring
+let fit = EGG, coarse = false, tucked = false; // coarse: winter woollies for a big field. // tucked: a closed top hides the drawstring
 const fitAt = (y, th = 0) => fit.radius(y, th);
 const onBody = (y, th, off = 0) => { const r = fitAt(y, th) + off; return new THREE.Vector3(r * Math.sin(th), y, r * Math.cos(th)); };
 
@@ -66,7 +66,7 @@ function shell({
     for (let j = 0; j <= cols; j++) {
       const th = a0 + (a1 - a0) * (j / cols);
       const yc = Math.max(Math.min(y, topAt(th)), hemAt(th));
-      const r = Math.max(minRAt(v), fitAt(yc, th) + gap + flare * v);
+      const r = Math.max(minRAt(v), fitAt(yc, th) + (typeof gap === 'function' ? gap(yc, th) : gap) + flare * v);
       pos.push(r * Math.sin(th), yc, r * Math.cos(th));
     }
   }
@@ -408,7 +408,8 @@ function coat(rig, color) {
 
 // Details are curved patches, cut from the same egg profile as the garment.
 function clothPatch(g, color, yTop, yBot, a0 = 0, a1 = Math.PI * 2, gap = 0.125) {
-  g.add(shell({ yTop, yBot, a0, a1, gap, rows: 3, cols: 32,
+  const narrow = coarse && a1 - a0 < 1; // a strip needs no more than this
+  g.add(shell({ yTop, yBot, a0, a1, gap, rows: narrow ? 1 : 3, cols: narrow ? 4 : 32,
     material: sharedMat(color, { side: THREE.DoubleSide }) }));
 }
 function stripedTop(rig, color) {
@@ -645,6 +646,129 @@ function blush(rig, color) {
   return g;
 }
 
+// ---------------------------------------------------------------- winter
+const FUR = 0xfff6e8, fluffy = (color = FUR) => sharedMat(color, { roughness: 0.94 });
+/** Layers cut from his own skin (mobu-model.js) hang on a pivot of their own. */
+function layer(rig, slot, name, color, finish = 0.86) {
+  if (!fit.layer || !rig.attach.back) return;
+  const mesh = new THREE.Mesh(fit.layer(rig.lod, name).clone(), sharedMat(color));
+  mesh.userData.garment = slot; mesh.userData.finish = finish; mesh.castShadow = true;
+  (slot === 'pants' ? rig.attach.waist : rig.attach.back).add(mesh);
+}
+const boots = (rig, color) => { layer(rig, 'pants', 'boots', color, 0.6); layer(rig, 'pants', 'soles', 0x3a3431, 0.75); layer(rig, 'pants', 'ankleFur', FUR, 0.94); };
+const mittens = (rig, color) => { layer(rig, 'top', 'mittens', color); layer(rig, 'top', 'thumbs', color); layer(rig, 'top', 'wristFur', FUR, 0.94); };
+function snowPants(rig, color) { const g = longPants(rig, color); boots(rig, shade(color, 0.5)); return g; }
+function bootShorts(rig, color) { const g = classicShorts(rig, color); boots(rig, 0x8a5a33); return g; }
+
+/** A chunky scarf that dips under the grin, one end hanging in front. */
+function scarf(g, color, stripe = FUR) {
+  const neck = lipNeckline(2.2), N = coarse ? 28 : 64, M = coarse ? 6 : 10, pos = [], idx = [];
+  const wrap = (a, turn, fat) => {
+    for (let i = 0; i <= N; i++) for (let j = 0; j <= M; j++) {
+      const th = i / N * Math.PI * 2, u = j / M * Math.PI * 2, y0 = Math.min(neck(th) - 0.14, 2.02) + a + turn * Math.sin(th + 0.6), fold = 1 + 0.10 * Math.sin(u * 3 + th * 2);
+      const y = y0 + Math.cos(u) * 0.115 * fat * fold, r = fitAt(y0, th) + 0.150 + Math.sin(u) * 0.085 * fat * fold; pos.push(r * Math.sin(th), y, r * Math.cos(th));
+    }
+  };
+  wrap(0, 0.02, 1); wrap(-0.10, -0.045, 0.85);
+  for (const s of [0, (N + 1) * (M + 1)]) for (let i = 0; i < N; i++) for (let j = 0; j < M; j++) { const a = s + i * (M + 1) + j, c = a + M + 1; idx.push(a, a + 1, c, a + 1, c + 1, c); }
+  const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setIndex(idx); geo.computeVertexNormals();
+  g.add(new THREE.Mesh(geo, sharedMat(color)));
+  for (let k = 0; k < 6; k++) clothPatch(g, k % 2 ? stripe : color, 1.86 - k * 0.092, 1.765 - k * 0.092, 0.27, 0.56, 0.225 - k * 0.004);
+  if (!coarse) for (let k = 0; k < 5; k++) clothPatch(g, color, 1.31, 1.23, 0.285 + k * 0.057, 0.315 + k * 0.057, 0.20);
+}
+const trunk = (g, color, yBot, gap, finish, extra = {}) => { const m = shell({ yTop: 2.16, yBot, top: lipNeckline(2.16), gap, rows: 14, cols: coarse ? 26 : 40, material: sharedMat(color, { side: THREE.DoubleSide }), ...extra }); if (finish) m.userData.finish = finish; g.add(m); return m; };
+
+function puffer(rig, color) {
+  const g = new THREE.Group(), other = color === 0xe4574c ? 0x495867 : 0xe4574c;
+  trunk(g, color, 0.96, (y) => 0.085 + 0.07 * Math.abs(Math.sin((y - 0.96) / 0.2 * Math.PI)) ** 0.6, 0.42, { rows: coarse ? 20 : 42 });
+  const zip = shell({ yTop: 1.8, yBot: 0.97, a0: -0.028, a1: 0.028, gap: 0.165, rows: 8, cols: 2, material: sharedMat(shade(color, 0.5), { side: THREE.DoubleSide }) }); g.add(zip);
+  layer(rig, 'top', 'puffs', color, 0.42); mittens(rig, other); scarf(g, other);
+  return g;
+}
+function jumper(rig, color) {
+  const g = new THREE.Group(); trunk(g, color, 0.96, TANK_GAP);
+  clothPatch(g, FUR, 1.64, 1.60, 0, Math.PI * 2, 0.112); clothPatch(g, FUR, 1.30, 1.26, 0, Math.PI * 2, 0.112); clothPatch(g, shade(color, 0.72), 1.04, 0.95, 0, Math.PI * 2, 0.115);
+  const flake = sharedMat(FUR), n = rig.lod ? 9 : 14;
+  for (let i = 0; i < n; i++) { // a row of knitted snowflakes
+    const th = i / n * Math.PI * 2;
+    for (let k = 0; k < 3; k++) {
+      const a = k * Math.PI / 3, bar = new THREE.BoxGeometry(0.038, 0.22, 0.02), q = bar.attributes.position;
+      for (let v = 0; v < q.count; v++) { const x = q.getX(v) * Math.cos(a) - q.getY(v) * Math.sin(a), y = 1.45 + q.getX(v) * Math.sin(a) + q.getY(v) * Math.cos(a), r = fitAt(y, th) + 0.112 + q.getZ(v), t = th + x / fitAt(1.45, th); q.setXYZ(v, r * Math.sin(t), y, r * Math.cos(t)); }
+      bar.computeVertexNormals(); g.add(new THREE.Mesh(bar, flake));
+    }
+  }
+  layer(rig, 'top', 'sleeves', color); mittens(rig, FUR); scarf(g, FUR, color);
+  return g;
+}
+function duffel(rig, color) {
+  const g = new THREE.Group(), trim = shade(color, 0.7);
+  trunk(g, color, 0.74, 0.13, null, { flare: 0.08 });
+  clothPatch(g, trim, 1.86, 0.75, -0.045, 0.045, 0.20); clothPatch(g, FUR, 0.86, 0.74, 0, Math.PI * 2, 0.225);
+  for (const y of [1.12, 1.36, 1.60]) { // horn toggles on rope
+    const peg = new THREE.Mesh(new THREE.CapsuleGeometry(0.035, 0.13, 4, 8), sharedMat(0x8a5a33)); peg.position.copy(onBody(y, 0, 0.225)); peg.rotation.z = Math.PI / 2; g.add(peg);
+    for (const s of [-1, 1]) clothPatch(g, FUR, y + 0.018, y - 0.018, Math.min(s * 0.07, s * 0.27), Math.max(s * 0.07, s * 0.27), 0.212);
+  }
+  layer(rig, 'top', 'sleeves', color); mittens(rig, trim); scarf(g, color === 0xe4574c ? 0x9bd45f : 0xe4574c);
+  return g;
+}
+
+/** A fluffy ball. */
+function pompom(g, x, y, z, r, color = FUR) {
+  const geo = new THREE.SphereGeometry(r, coarse ? 9 : 14, coarse ? 7 : 11), q = geo.attributes.position;
+  for (let i = 0; i < q.count; i++) { const [a, b, c] = [q.getX(i) / r, q.getY(i) / r, q.getZ(i) / r], f = 1 + 0.09 * Math.sin(a * 11 + b * 4) * Math.sin(b * 13 + c * 5) + 0.05 * Math.sin(c * 19 + a * 7); q.setXYZ(i, a * r * f, b * r * f, c * r * f); }
+  geo.computeVertexNormals(); const m = new THREE.Mesh(geo, fluffy(color)); m.position.set(x, y, z); g.add(m);
+}
+function hatBand(g, color, y, r, fat, mat = null) {
+  const geo = new THREE.TorusGeometry(r, fat, coarse ? 5 : 9, coarse ? 20 : 40), q = geo.attributes.position; // ribbed, or furred
+  for (let i = 0; i < q.count; i++) { const [a, b, c] = [q.getX(i), q.getY(i), q.getZ(i)], f = 1 + (mat ? 0.022 * Math.sin(a * 23 + c * 40) * Math.sin(b * 27) : 0.012 * Math.cos(Math.atan2(b, a) * 40)); q.setXYZ(i, a * f, b * f, c * 1.45 * f); }
+  geo.computeVertexNormals(); const m = new THREE.Mesh(geo, mat ?? sharedMat(color)); m.rotation.x = Math.PI / 2; m.position.y = y; g.add(m);
+}
+/** A dome drawn up from its rim, as knitted hats are, and its radius at any height. */
+function tallDome(g, color, rim, R, tall) {
+  const dome = domeAbove(rim, R, color); dome.geometry.translate(0, fit.headY - rim, 0).scale(1, tall, 1); dome.geometry.computeVertexNormals(); dome.position.y = rim; g.add(dome);
+  return { at: (y) => rimOf(rim + (y - rim) / tall, R), top: rim + (fit.headY + R - rim) * tall };
+}
+const rimOf = (y, R) => Math.sqrt(Math.max(0, R * R - (y - fit.headY) ** 2));
+function bobbleHat(rig, color) {
+  const g = new THREE.Group(), R = fit.headR + 0.085, rim = clearY() + 0.03;
+  const dome = tallDome(g, color, rim, R, 1.5);
+  hatBand(g, shade(color, 0.72), rim + 0.02, rimOf(rim, R) + 0.012, 0.072);
+  for (const [y, c] of [[rim + 0.17, FUR], [rim + 0.25, shade(color, 0.72)], [rim + 0.33, FUR]]) hatBand(g, c, y, dome.at(y) - 0.004, 0.020);
+  pompom(g, 0, dome.top + 0.13, -0.03, 0.185);
+  return g;
+}
+function trapperHat(rig, color) {
+  const g = new THREE.Group(), R = fit.headR + 0.08, rim = clearY() + 0.03;
+  tallDome(g, color, rim, R, 1.25); hatBand(g, FUR, rim + 0.03, rimOf(rim, R), 0.095, fluffy());
+  for (const s of [-1, 1]) { // furry flaps over where his ears would be
+    for (const [k, col, out] of [[1, 0, 0], [0.86, 1, 0.05]]) {
+      const geo = new THREE.SphereGeometry(1, 14, 10), m = new THREE.Mesh(geo, col ? sharedMat(color) : fluffy());
+      m.scale.set(0.085, 0.285 * k, 0.215 * k); m.position.copy(headPoint(2.83, s * 1.72, 0.045 + out)); m.rotation.y = s * -0.15; m.rotation.z = s * 0.16; g.add(m);
+    }
+  }
+  return g;
+}
+function santaHat(rig) {
+  const g = new THREE.Group(), R = fit.headR + 0.08, rim = clearY() + 0.03, r0 = rimOf(rim, R), pos = [], idx = [], N = coarse ? 9 : 14, M = coarse ? 14 : 22, red = 0xc4242c;
+  for (let i = 0; i <= N; i++) { // the cone flops over to one side
+    const u = i / N, bend = Math.max(0, u - 0.30) / 0.70, a = bend * 2.3, r = Math.max(0.05, r0 * (1 - u) ** 0.8 * (1 + 0.25 * Math.sin(u * Math.PI)));
+    const cx = 0.02 + 0.42 * (1 - Math.cos(a)) * 0.9, cy = rim + u * 0.56 + (bend ? 0.20 * Math.sin(a) - 0.16 * bend : 0), cz = -0.03 - 0.22 * bend;
+    for (let j = 0; j <= M; j++) { const t = j / M * Math.PI * 2; pos.push(cx + Math.sin(t) * r * Math.cos(a * 0.8), cy - Math.sin(t) * r * Math.sin(a * 0.8), cz + Math.cos(t) * r); }
+  }
+  for (let i = 0; i < N; i++) for (let j = 0; j < M; j++) { const a = i * (M + 1) + j, c = a + M + 1; idx.push(a, a + 1, c, a + 1, c + 1, c); }
+  const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setIndex(idx); geo.computeVertexNormals();
+  g.add(new THREE.Mesh(geo, sharedMat(red, { side: THREE.DoubleSide }))); tallDome(g, red, rim, R, 1.1); hatBand(g, FUR, rim + 0.02, r0, 0.098, fluffy());
+  const k = pos.length - 3 * (M + 1) / 2; pompom(g, pos[3 * Math.floor(k / 3)] ?? 0.8, pos[3 * Math.floor(k / 3) + 1] - 0.06, pos[3 * Math.floor(k / 3) + 2], 0.145);
+  return g;
+}
+function earmuffs(rig, color) {
+  const g = new THREE.Group(), y = fit.eyeY - 0.12, R = fit.headR + 0.05, from = Math.asin((y - fit.headY) / R);
+  const arc = Array.from({ length: 17 }, (_, i) => { const a = from + (Math.PI - 2 * from) * i / 16; return new THREE.Vector3(R * Math.cos(a), fit.headY + R * Math.sin(a), -0.19); });
+  g.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(arc), 32, 0.035, 8), sharedMat(shade(color, 0.6))));
+  for (const s of [-1, 1]) { pompom(g, s * (R * Math.cos(from) + 0.02), y, -0.16, 0.225, color); }
+  return g;
+}
+
 // ---------------------------------------------------------------- catalog
 export const WARDROBE = {
   pants: [
@@ -652,6 +776,8 @@ export const WARDROBE = {
     { id: 'plain', label: 'Plain shorts', build: plainShorts },
     { id: 'pants', label: 'Long pants', build: longPants },
     { id: 'skirt', label: 'Skirt', build: skirt },
+    { id: 'snowpants', label: 'Snow pants and boots', build: snowPants, season: 'winter' },
+    { id: 'bootshorts', label: 'Boxing shorts and boots', build: bootShorts, season: 'winter' },
   ],
   top: [
     { id: 'none', label: 'Nothing', build: null },
@@ -664,6 +790,9 @@ export const WARDROBE = {
     { id: 'varsity', label: 'Varsity jacket', build: varsity },
     { id: 'jersey', label: 'Racing jersey', build: raceJersey },
     { id: 'chef', label: 'Chef jacket', build: chefJacket },
+    { id: 'puffer', label: 'Puffer jacket', build: puffer, season: 'winter' },
+    { id: 'jumper', label: 'Snowflake jumper', build: jumper, season: 'winter' },
+    { id: 'duffel', label: 'Duffel coat', build: duffel, season: 'winter' },
   ],
   head: [
     { id: 'none', label: 'Bare', build: null },
@@ -675,6 +804,10 @@ export const WARDROBE = {
     { id: 'chef', label: 'Chef toque', build: chefHat, hidesTufts: true },
     { id: 'crown', label: 'Party crown', build: crown, hidesTufts: true },
     { id: 'mushroom', label: 'Mushroom cap', build: mushroomHat, hidesTufts: true },
+    { id: 'bobble', label: 'Bobble hat', build: bobbleHat, hidesTufts: true, season: 'winter' },
+    { id: 'trapper', label: 'Trapper hat', build: trapperHat, hidesTufts: true, season: 'winter' },
+    { id: 'santa', label: 'Santa hat', build: santaHat, hidesTufts: true, season: 'winter' },
+    { id: 'earmuffs', label: 'Earmuffs', build: earmuffs, season: 'winter' },
   ],
   face: [
     { id: 'none', label: 'Plain', build: null },
@@ -732,6 +865,13 @@ function weightedLook(rng) {
 
 /** Coordinated silhouettes with palette variation; lower wear is ~96% pants
  * or shorts, with a rare skirt in both coordinated and mix-and-match looks. */
+const EVERYDAY = Object.fromEntries(SLOT_KEYS.map((slot) => [slot, WARDROBE[slot].filter((w) => !w.season)]));
+/** Dressed for the snow: always a warm top, a hat or muffs, and boots. */
+export function winterCostume(rng = Math.random) {
+  const pick = (list) => list[Math.floor(rng() * list.length)], main = pick([1, 4, 5, 6, 3, 7, 8, 2, 11, 9]), other = pick([1, 4, 5, 11, 9, 7, 3].filter((c) => c !== main));
+  const legs = rng() < 0.55 ? ['snowpants', pick([11, 10, 4, 1])] : ['bootshorts', pick([0, 1, 4, 6])];
+  return { pants: legs, top: [pick(['puffer', 'puffer', 'jumper', 'jumper', 'duffel']), main], head: [pick(['bobble', 'bobble', 'bobble', 'trapper', 'trapper', 'santa', 'earmuffs', 'earmuffs']), other], face: [pick(['blush', 'blush', 'none', 'freckles', 'glasses']), 0] };
+}
 export function randomCostume(rng = Math.random) {
   const look = weightedLook(rng);
   const primary = Math.floor(rng() * 9);
@@ -739,14 +879,14 @@ export function randomCostume(rng = Math.random) {
   const coordinated = rng() < 0.85;
   const colors = [secondary, primary, look[2] === 'brimmed' ? 7 : primary, 0];
   return Object.fromEntries(SLOT_KEYS.map((slot, i) => [slot, [
-    coordinated ? look[i] : slot === 'pants' ? PANTS_PICKS[Math.floor(rng() * PANTS_PICKS.length)] : WARDROBE[slot][Math.floor(rng() * WARDROBE[slot].length)].id,
+    coordinated ? look[i] : slot === 'pants' ? PANTS_PICKS[Math.floor(rng() * PANTS_PICKS.length)] : EVERYDAY[slot][Math.floor(rng() * EVERYDAY[slot].length)].id,
     colors[i],
   ]]));
 }
 
 /** Deterministic PRNG (mulberry32) — the fallback when a racer arrives
  *  without costume data, so every client derives the SAME outfit. */
-export function costumeFromSeed(seed) {
+export function costumeFromSeed(seed, winter = false) {
   let a = seed >>> 0;
   const rng = () => {
     a |= 0; a = (a + 0x6d2b79f5) | 0;
@@ -754,7 +894,7 @@ export function costumeFromSeed(seed) {
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-  return randomCostume(rng);
+  return winter ? winterCostume(rng) : randomCostume(rng);
 }
 
 export function costumeSeedFromText(text) {
@@ -780,7 +920,7 @@ function clearGarments(pivot, slot) {
 /** Build the outfit described by spec onto the rig. Safe to call repeatedly. */
 export function applyCostume(rig, rawSpec) {
   const spec = normalizeCostume(rawSpec);
-  fit = rig.fit ?? EGG;
+  fit = rig.fit ?? EGG; coarse = rig.lod === 1;
   tucked = spec.top[0] !== 'none' && spec.top[0] !== 'coat';
   let headHidesTufts = false;
   for (const slot of SLOT_KEYS) {
@@ -794,7 +934,9 @@ export function applyCostume(rig, rawSpec) {
     if (slot === 'top') {
       clearGarments(rig.parts.armL, slot);
       clearGarments(rig.parts.armR, slot);
+      if (rig.attach.back) clearGarments(rig.attach.back, slot);
     }
+    if (slot === 'pants' && rig.attach.waist) clearGarments(rig.attach.waist, slot);
     const [id, ci] = spec[slot];
     const item = itemOf(slot, id);
     // Glasses' rings would poke through a hat's dome (they reach past it by

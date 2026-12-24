@@ -354,9 +354,55 @@ function tuftGeometry(lod) {
 /** Front surface depth of the face at (x, y): eyes are seated on the model. */
 export function faceZ(x, y) { const th = Math.atan2(x, 0.74), r = radius(y, th); return Math.sqrt(Math.max(0, r * r - x * x)); }
 
+// ---------------------------------------------------------------- second skins
+const layers = new Map(), furry = (a, b, c) => 1 + 0.035 * Math.sin(a * 7 + b * 5) * Math.sin(b * 9 + c * 6) + 0.02 * Math.sin(c * 12 + a * 11);
+/** Mittens, sleeves and boots: a patch of the body itself, lifted off the skin,
+ *  so they bend exactly as the limb beneath them does. */
+export function skinLayer(lod, name) {
+  const key = `${name}/${lod}`; if (layers.has(key)) return layers.get(key);
+  const G = mobuModel(lod).body, A = G.attributes, I = G.index.array, P = [], N = [], idx = [], si = [], sw = [], made = new Map();
+  const at = (i) => [A.position.getX(i), A.position.getY(i), A.position.getZ(i)], bones = (i) => { for (let k = 0; k < 4; k++) { si.push(A.skinIndex.array[i * 4 + k]); sw.push(A.skinWeight.array[i * 4 + k]); } };
+  const spec = {
+    mittens: { axis: 0, lo: 1.19, hi: 9, lift: () => 0.05 },
+    sleeves: { axis: 0, lo: 0.90, hi: 1.24, lift: () => 0.055 },
+    puffs: { axis: 0, lo: 0.90, hi: 1.24, lift: (p) => 0.045 + 0.055 * Math.abs(Math.sin((Math.abs(p[0]) - 0.90) / 0.113 * Math.PI)) ** 0.6 },
+    boots: { axis: 1, lo: -1, hi: 0.36, lift: () => 0.05 }, soles: { axis: 1, lo: -1, hi: 0.075, lift: () => 0.075 },
+  }[name];
+  if (spec) {
+    const inside = (p) => { const v = Math.abs(p[spec.axis]); return v > spec.lo && v < spec.hi && (spec.axis === 1 || armWeight(...p) > 0.02); };
+    const vertex = (i) => {
+      if (made.has(i)) return made.get(i);
+      const p = at(i), n = [A.normal.getX(i), A.normal.getY(i), A.normal.getZ(i)], q = [...p], v = clamp(Math.abs(p[spec.axis]), Math.max(0, spec.lo), spec.hi);
+      q[spec.axis] = spec.axis === 0 ? Math.sign(p[0]) * v : v;
+      const up = spec.lift(q); made.set(i, P.length / 3);
+      P.push(q[0] + n[0] * up, Math.max(name === 'soles' ? 0 : -1, q[1] + n[1] * up * (spec.axis === 1 ? 0.2 : 1)), q[2] + n[2] * up); N.push(...n); bones(i);
+      return made.get(i);
+    };
+    for (let i = 0; i < I.length; i += 3) { const t = [I[i], I[i + 1], I[i + 2]]; if (t.some((j) => inside(at(j)))) idx.push(...t.map(vertex)); }
+  } else { // fur trims and thumbs: loose shapes, each carried whole by the bit of him it sits on
+    const piece = (g, place, on) => {
+      const s = P.length / 3, q = g.attributes.position, sum = new Map(); // one shared weight: a trim is not torn apart by a bend
+      for (let j = 0; j < A.position.count; j++) if (on(at(j))) for (let k = 0; k < 4; k++) { const b = A.skinIndex.array[j * 4 + k]; sum.set(b, (sum.get(b) ?? 0) + A.skinWeight.array[j * 4 + k]); }
+      const top = [...sum].sort((a, b) => b[1] - a[1]).slice(0, 4), total = top.reduce((n, [, w]) => n + w, 0);
+      for (let i = 0; i < q.count; i++) {
+        const p = place(q.getX(i), q.getY(i), q.getZ(i)); P.push(...p); N.push(0, 1, 0);
+        for (let k = 0; k < 4; k++) { si.push(top[k]?.[0] ?? 0); sw.push((top[k]?.[1] ?? 0) / total); }
+      }
+      for (const i of g.index.array) idx.push(i + s); g.dispose();
+    };
+    const ring = () => new THREE.TorusGeometry(1, 0.2, lod ? 6 : 10, lod ? 18 : 40), S = [-1, 1];
+    if (name === 'wristFur') for (const s of S) piece(ring(), (x, y, z) => { const f = furry(x, y, z); return [s * (1.205 + z * 0.30 * f), 1.70 + y * 0.345 * f, -0.055 + x * 0.285 * f]; }, (p) => p[0] * s > 1.15 && p[0] * s < 1.26 && p[1] > 1.2);
+    if (name === 'ankleFur') for (const s of S) piece(ring(), (x, y, z) => { const f = furry(x, y, z); return [s * 0.50 + x * 0.435 * f, 0.345 + z * 0.33 * f, 0.02 + y * 0.555 * f]; }, (p) => p[0] * s > 0 && p[1] > 0.28 && p[1] < 0.42);
+    if (name === 'thumbs') for (const s of S) piece(new THREE.SphereGeometry(1, 12, 8), (x, y, z) => [s * (1.30 + x * 0.085), 1.98 + y * 0.125, 0.10 + z * 0.095], (p) => p[0] * s > 1.24 && p[1] > 1.2);
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
+  g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(si, 4)); g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(sw, 4)); g.setIndex(idx); g.computeVertexNormals();
+  layers.set(key, g); return g;
+}
+
 /** What the wardrobe needs to know about the body it is dressing. */
 export const FIT = {
   radius, headY: HEAD.y, headR: HEAD.r, eyeX: EYES.x, eyeY: EYES.y, legZ: 1.3,
   sleeve: { from: 0.09, length: 0.33, top: 0.37, bottom: 0.38 },
-  shorts: (lod) => mobuModel(lod).shorts,
+  shorts: (lod) => mobuModel(lod).shorts, layer: skinLayer,
 };

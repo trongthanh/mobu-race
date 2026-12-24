@@ -16,6 +16,7 @@ import {
 import {
   MOBU_PALETTE, LEG_X,
 } from './rig.js';
+import { season } from './engine/season.js';
 import { BONES, ARM, HEAD, EYES, FIT, FACE_MORPHS, MOUTH_MORPHS, SKIN_MORPHS, faceZ, mobuModel, garmentWeights, packWeights } from './mobu-model.js';
 import { applyCostume } from './costumes.js';
 import { createCarriedLantern } from './lanterns.js';
@@ -56,7 +57,7 @@ function mobuMaterials() {
   const base = vec3(...new THREE.Color(MOBU_PALETTE.bodyBase).toArray());
   // A little dust from the track on the soles, fading evenly: blotches read as dents.
   const grime = smoothstep(0.24, 0, p.y).mul(0.3);
-  const albedo = mix(base, vec3(0.42, 0.27, 0.15), grime);
+  const albedo = mix(base, season.winter ? vec3(0.80, 0.84, 0.90) : vec3(0.42, 0.27, 0.15), grime);
   // Lips share the skin's surface; the border is resolved per pixel, not per vertex.
   const edge = attribute('lip', 'float');
   const paint = attribute('paint', 'vec4');
@@ -154,7 +155,8 @@ function bakeOutfit(rig) {
     for (let i = 0; i < P.count; i++) {
       v.fromBufferAttribute(P, i).applyMatrix4(matrix); n.fromBufferAttribute(N, i).applyMatrix3(nm).normalize();
       pos.push(v.x, v.y, v.z); nor.push(n.x, n.y, n.z); col.push(colour.r, colour.g, colour.b); surf.push(rough);
-      packWeights(weights(v), si, sw);
+      if (weights) packWeights(weights(v), si, sw);
+      else for (let k = 0; k < 4; k++) { si.push(geometry.attributes.skinIndex.array[i * 4 + k]); sw.push(geometry.attributes.skinWeight.array[i * 4 + k]); } // a second skin brings its own
     }
     const index = geometry.index, flip = matrix.determinant() < 0;
     const total = index ? index.count : P.count;
@@ -175,8 +177,8 @@ function bakeOutfit(rig) {
         const limb = o.userData.limbWrap;
         const cloth = slot === 'pants' || slot === 'top' || (slot === 'head' && o.material.roughness < 0.55);
         const inky = o.material.color.getHex() === MOBU_PALETTE.ink;
-        push(o.geometry, m, c.copy(o.material.color), inky ? 0.5 : cloth ? 0.86 : o.material.roughness,
-          limb !== undefined ? () => ({ [limb < 0 ? 'legL' : 'legR']: 1 }) : weights);
+        push(o.geometry, m, c.copy(o.material.color), o.userData.finish ?? (inky ? 0.5 : cloth ? 0.86 : o.material.roughness),
+          o.geometry.attributes.skinIndex ? null : limb !== undefined ? () => ({ [limb < 0 ? 'legL' : 'legR']: 1 }) : weights);
         o.geometry.dispose();
       });
       parent.remove(child);
@@ -184,6 +186,7 @@ function bakeOutfit(rig) {
   };
   collect(rig.attach.hips, 'pants', null, (q) => garmentWeights('pants', q.x, q.y));
   collect(rig.attach.chest, 'top', null, (q) => garmentWeights('top', q.x, q.y));
+  collect(rig.attach.waist, 'pants', null); collect(rig.attach.back, 'top', null); // boots, sleeves, mittens
   collect(rig.parts.armL, 'top', rig.armRest[0], () => ({ armL: 1 }));
   collect(rig.parts.armR, 'top', rig.armRest[1], () => ({ armR: 1 }));
   collect(rig.attach.head, 'head', null, () => ({ head: 1 }));
@@ -475,7 +478,10 @@ export function createMobu(opts = {}) {
     for (const [i, [leg, shoe, side]] of legs.entries()) {
       // Here the leg does rotate: it swings up in front, clear of any ground.
       foot.copy(r.feet[i]); foot.y += rest.footL.y;
-      hip.set(side * LEG_X * 0.92 + B.hips.position.x, bind.legL[1] - 0.02, 0.10); aim.subVectors(hip, foot);
+      const stride = r.phi + (side < 0 ? Math.PI : 0), run = r.run !== undefined; // on the sled he runs; in the boat he pedals
+      const tip = run ? (0.14 - 0.46 * Math.cos(stride)) * r.run : -0.42 + 0.22 * Math.cos(stride - 0.6);
+      if (run) foot.y += rest.footL.y * (Math.cos(tip) - 1) + (tip > 0 ? 0.62 : -0.56) * Math.sin(tip); // rolls over his toe and heel
+      hip.set(side * LEG_X * 0.92 + B.hips.position.x, bind.legL[1] - 0.02, run ? 0 : 0.10); aim.subVectors(hip, foot);
       const length = aim.length(), swell = clamp(1 + 0.4 * (1 - length / LEG_BIND), 0.88, 1.12);
       upward.copy(aim).divideScalar(length); sideways.set(1, 0, 0).addScaledVector(upward, -upward.x).normalize(); forward.crossVectors(sideways, upward);
       leg.position.copy(hip);
@@ -486,7 +492,7 @@ export function createMobu(opts = {}) {
         sideways.z * swell, upward.z * stretch, forward.z * swell, hip.z,
         0, 0, 0, 1);
       leg.matrixWorldNeedsUpdate = true;
-      shoe.position.copy(foot); shoe.rotation.set(-0.42 + 0.22 * Math.cos(r.phi + (side < 0 ? Math.PI : 0) - 0.6), side * 0.08, 0);
+      shoe.position.copy(foot); shoe.rotation.set(tip, side * 0.08, 0);
     }
   }
 

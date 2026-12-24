@@ -8,6 +8,19 @@ const ASSETS = {
   footsteps: '/assets/audio/dirt-step.mp3',
   splash: '/assets/audio/water-splash.mp3',
 };
+/** A blade across ice: bright noise that bites, then hisses away. Made here, so there is nothing to download. */
+function skateScrape(rate = 22050, seconds = 0.42) {
+  const n = Math.floor(rate * seconds), v = new DataView(new ArrayBuffer(44 + n * 2)), text = (at, s) => [...s].forEach((c, i) => v.setUint8(at + i, c.charCodeAt(0)));
+  text(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); text(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); text(36, 'data'); v.setUint32(40, n * 2, true);
+  let low = 0, band = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / n, f = 0.95 - 0.45 * t, noise = Math.random() * 2 - 1; low += f * band; const high = noise - low - 0.7 * band; band += f * high; // a band-pass that slides down
+    const swell = Math.min(1, t / 0.12) * (1 - t) ** 1.8 * (0.8 + 0.2 * Math.sin(i * 0.021)), y = Math.tanh((band * 0.6 + high * 0.15) * swell * 0.9);
+    v.setInt16(44 + i * 2, (Number.isFinite(y) ? y : 0) * 24000, true);
+  }
+  return URL.createObjectURL(new Blob([v.buffer], { type: 'audio/wav' }));
+}
 const POOL_SIZES = { victory: 1, whistle: 1, footsteps: 4, splash: 4 };
 
 function savedEnabled() {
@@ -22,7 +35,7 @@ function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
 
-export function createRaceAudio() {
+export function createRaceAudio({ ice = false } = {}) {
   const supported = typeof Audio === 'function';
   let enabled = supported && savedEnabled();
   let unlocked = false;
@@ -34,6 +47,7 @@ export function createRaceAudio() {
   const nextVoice = { victory: 0, whistle: 0, footsteps: 0, splash: 0 };
   const ambience = supported ? new Audio(ASSETS.ambience) : null;
   const effectPools = {};
+  const sources = ice && supported ? { ...ASSETS, splash: skateScrape() } : ASSETS; // a frozen lake does not splash
 
   if (ambience) {
     ambience.loop = true;
@@ -41,7 +55,7 @@ export function createRaceAudio() {
     ambience.volume = 0;
     for (const [name, size] of Object.entries(POOL_SIZES)) {
       effectPools[name] = Array.from({ length: size }, () => {
-        const voice = new Audio(ASSETS[name]);
+        const voice = new Audio(sources[name]);
         voice.preload = 'auto';
         voice.addEventListener('ended', () => activeEffects.delete(voice));
         return voice;

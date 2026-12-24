@@ -83,8 +83,8 @@ if (isMain) {
   const publicDir = path.resolve(__dirname, '../public');
   app.use(express.static(publicDir));
   // Alternate entries share the client shell: /live enables WebSockets;
-  // /moon keeps the private race flow and opts into the Mid-Autumn skin.
-  app.get(['/live', '/live/', '/moon', '/moon/'], (_req, res) => res.sendFile(path.join(publicDir, 'index.html')));
+  // /moon and /winter keep the private race flow and opt into a seasonal skin.
+  app.get(['/live', '/live/', '/moon', '/moon/', '/winter', '/winter/'], (_req, res) => res.sendFile(path.join(publicDir, 'index.html')));
   const httpServer = http.createServer(app);
   createGameServer(httpServer);
   const port = Number(process.env.PORT) || 3000;

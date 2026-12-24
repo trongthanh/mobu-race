@@ -11,6 +11,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { displaced } from '../engine/tsl.js';
 import { pbr } from '../engine/textures.js';
 import { dayUniforms } from '../engine/daylight.js';
+import { season, snowed, SNOW } from '../engine/season.js';
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const UP = V(0, 1, 0);
@@ -59,7 +60,8 @@ function glowing(strength, base, roughness) {
   const m = new THREE.MeshStandardNodeMaterial({ roughness, metalness: 0 });
   m.colorNode = color(base);
   const flicker = mx_noise_float(positionLocal.mul(2.3)).mul(0.35).add(0.85);
-  m.emissiveNode = color(0xffa648).mul(dayUniforms.night).mul(flicker).mul(strength);
+  const lit = season.winter ? dayUniforms.night.mul(0.88).add(0.12) : dayUniforms.night; // short days: the lamps never quite go out
+  m.emissiveNode = color(0xffa648).mul(lit).mul(flicker).mul(strength);
   return m;
 }
 
@@ -78,6 +80,19 @@ const MAKERS = {
     m.roughnessNode = attribute('rough', 'float');
     return m;
   },
+  // winter only
+  snow: () => {
+    const m = plain(0.9), blue = vec3(dayUniforms.haze).mul(vec3(0.05, 0.075, 0.11)); // light wanders about inside it
+    m.emissiveNode = blue.mul(float(1).sub(dayUniforms.night.mul(0.8)));
+    return m;
+  },
+  icicle: () => plain(0.06),
+  gloss: () => plain(0.16, 0.35),
+  bulb: () => {
+    const m = plain(0.3), twinkle = sin(time.mul(1.9).add(positionGeometry.x.mul(5.1)).add(positionGeometry.y.mul(7.7)).add(positionGeometry.z.mul(3.3))).mul(0.35).add(0.75);
+    m.emissiveNode = tint().mul(twinkle).mul(dayUniforms.night.mul(5.5).add(1.1));
+    return m;
+  },
   cloth: () => {
     const m = plain(0.9, 0, { side: THREE.DoubleSide });
     const weave = mx_noise_float(positionLocal.mul(9)).mul(0.08).add(1);
@@ -89,6 +104,7 @@ const MAKERS = {
 function mat(key) {
   if (!cache[key]) {
     cache[key] = MAKERS[key]();
+    if (['wood', 'bark', 'stone', 'roof', 'matte', 'iron'].includes(key)) snowed(cache[key], key === 'roof' ? { from: 0.2, to: 0.6 } : undefined);
     cache[key].userData.shared = true;
   }
   return cache[key];
@@ -99,7 +115,7 @@ const TILE = { wood: 1.9, bark: 1.4, stone: 1.7, plaster: 2.6, roof: 4.2 };
 
 // ---------------------------------------------------------------- geometry
 /** Box with rounded edges and smooth bevel normals. */
-function bevelBox(w, h, d, r = Math.min(w, h, d) * 0.16) {
+export function bevelBox(w, h, d, r = Math.min(w, h, d) * 0.16) {
   r = Math.min(r, w / 2 - 1e-4, h / 2 - 1e-4, d / 2 - 1e-4);
   const g = new THREE.BoxGeometry(1, 1, 1, 3, 3, 3);
   const p = g.attributes.position, n = g.attributes.normal;
@@ -122,7 +138,7 @@ function bevelBox(w, h, d, r = Math.min(w, h, d) * 0.16) {
   return g;
 }
 
-function deform(g, fn) {
+export function deform(g, fn) {
   const p = g.attributes.position, v = V();
   for (let i = 0; i < p.count; i++) {
     v.fromBufferAttribute(p, i);
@@ -246,6 +262,32 @@ export const shade = (hex, k) => new THREE.Color(hex).multiplyScalar(k);
 const pick = (rand, list) => list[Math.floor(rand() * list.length)];
 export const lathe = (profile, seg = 20) => new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(r, y)), seg);
 
+// ---------------------------------------------------------------- lying snow
+/** A soft slab of settled snow, centred on its own middle. */
+export function drift(w, h, d, rand = Math.random) {
+  const nx = Math.max(4, Math.min(26, Math.round(w / 0.16))), nz = Math.max(4, Math.min(14, Math.round(d / 0.16)));
+  const g = new THREE.BoxGeometry(2, 2, 2, nx, 3, nz), a = rand() * 9, r = Math.min(w, d, h * 2.4) / 2;
+  return deform(g, (v) => {
+    const ex = Math.max(0, Math.abs(v.x) * w / 2 - (w / 2 - r)) / r, ez = Math.max(0, Math.abs(v.z) * d / 2 - (d / 2 - r)) / r;
+    const edge = Math.sqrt(Math.max(0, 1 - Math.min(1, ex * ex + ez * ez))), up = (v.y + 1) / 2;
+    const lump = 1 + 0.16 * Math.sin(v.x * w * 1.9 + a) * Math.cos(v.z * d * 2.3 + a * 2) + 0.08 * Math.sin(v.x * w * 5.3 + a * 3);
+    const pinch = 1 - 0.10 * Math.max(ex, ez) * (1 - up) - 0.05 * Math.max(ex, ez);
+    v.set(v.x * w / 2 * (ex > 0 ? pinch : 1), -h / 2 + up * h * (0.25 + 0.75 * edge) * lump, v.z * d / 2 * (ez > 0 ? pinch : 1));
+  });
+}
+/** Snow heaped round the foot of something. */
+export function mound(r, h, rand = Math.random) {
+  const a = rand() * 9, g = new THREE.SphereGeometry(1, 22, 8, 0, Math.PI * 2, 0, Math.PI * 0.55);
+  return deform(g, (v) => { const th = Math.atan2(v.z, v.x), k = 1 + 0.10 * Math.sin(th * 3 + a) + 0.06 * Math.sin(th * 7 + a * 2); v.set(v.x * r * k, v.y * h * (1 + 0.12 * Math.sin(th * 2 + a)), v.z * r * k); });
+}
+/** Icicles along an edge; at(u) gives where each one hangs from. */
+export function icicles(b, rand, n, at) {
+  for (let i = 0; i < n; i++) {
+    const u = (i + rand()) / n, cluster = 0.35 + 0.65 * Math.abs(Math.sin(u * 17 + n)), l = (0.05 + rand() ** 2 * 0.30) * cluster, [x, y, z] = at(u);
+    b.add('icicle', new THREE.ConeGeometry(0.012 + l * 0.055, l, 6).rotateX(Math.PI), 0xb9d6e6, { p: [x, y - l / 2, z] });
+  }
+}
+
 // ---------------------------------------------------------------- cottage
 function flowers(b, x, y, z, width, rand) {
   b.box('wood', 0x6b4128, width, 0.14, 0.17, x, y, z);
@@ -256,6 +298,10 @@ function flowers(b, x, y, z, width, rand) {
     b.add('matte', leaf, pick(rand, [0x3f6b2a, 0x557f33, 0x315822]), {
       p: [fx, y + 0.08 + rand() * 0.07, fz], r: [rand(), rand() * 3, rand()],
     });
+  }
+  if (season.winter) { // fir and holly under a cap of snow
+    for (let i = 0; i < 16; i++) b.add('matte', new THREE.IcosahedronGeometry(0.020, 0), 0xb4202a, { p: [x + (rand() - 0.5) * (width - 0.08), y + 0.10 + rand() * 0.07, z + 0.05 + rand() * 0.06] });
+    b.add('snow', drift(width - 0.06, 0.08, 0.15, rand), new THREE.Color(...SNOW), { p: [x, y + 0.13, z - 0.02] }); return;
   }
   const bloom = pick(rand, [0xd8435a, 0xf0b03c, 0xe9e1f2, 0xc2479a]);
   for (let i = 0; i < 12; i++) {
@@ -401,6 +447,20 @@ export function createCottage({ scale = 1.7, roof = 0xb5533c, seed = 3 } = {}) {
     const g = new THREE.CylinderGeometry(0.11, 0.125, 0.27, 10);
     g.rotateZ(Math.PI / 2);
     b.add('roof', g, shade(roof, 0.75 + rand() * 0.2), { p: [-2 + i * 0.25, ridge + 0.15, 0] });
+  }
+
+  if (season.winter) { // a season's worth of snow, slumped over the eaves, and icicles
+    for (const sz of [-1, 1]) {
+      const dir = V(0, -Math.sin(pitch), sz * Math.cos(pitch)), nrm = V(0, Math.cos(pitch), sz * Math.sin(pitch));
+      const c = V(0, ridge + 0.05, 0).addScaledVector(dir, length * 0.485).addScaledVector(nrm, 0.19);
+      const g = drift(4.24, 0.21, length * 1.0, rand);
+      g.rotateX(sz * pitch); b.add('snow', g, new THREE.Color(...SNOW), { p: c.toArray() });
+      const eaveAt = V(0, ridge - 0.02, 0).addScaledVector(dir, length * 0.985);
+      icicles(b, rand, 34, (u) => [(u - 0.5) * 4.0, eaveAt.y + 0.08, eaveAt.z]);
+    }
+    b.add('snow', drift(4.2, 0.2, 0.42, rand), new THREE.Color(...SNOW), { p: [0, ridge + 0.27, 0] });
+    b.add('snow', drift(0.52, 0.13, 0.52, rand), new THREE.Color(...SNOW), { p: [0.98, 4.18, -0.55] });
+    b.add('snow', drift(1.0, 0.1, 0.24, rand), new THREE.Color(...SNOW), { p: [0, base + 1.52, hd + 0.08] });
   }
 
   // chimney
@@ -653,14 +713,53 @@ export function createLampPost({ seed = 4 } = {}) {
   }
   b.rod('iron', iron, [-0.3, 2.5, 0], [0.3, 2.5, 0], 0.018);
   lanternAt(b, 0, 3.04, 0, 1.15);
+  if (season.winter) {
+    const rand = rng(seed + 50), white = new THREE.Color(...SNOW);
+    b.add('snow', drift(0.34, 0.12, 0.34, rand), white, { p: [0, 3.36, 0] });
+    b.add('snow', mound(0.47, 0.14, rand), white, { p: [0, 0.02, 0] });
+    for (const s of [-1, 1]) { // a wreath on either side
+      garland(b, rand, Array.from({ length: 15 }, (_, i) => { const a = i / 15 * Math.PI * 2; return [Math.sin(a) * 0.21, 2.18 + Math.cos(a) * 0.21, s * 0.07]; }), 0.062, 4);
+      const g = new Bake(seed); ribbon(g, 0, 0, 0, 1.15);
+      for (const [key, list] of g.parts) for (const q of list) { if (s < 0) q.rotateY(Math.PI); q.translate(0, 1.96, s * 0.12); if (!b.parts.has(key)) b.parts.set(key, []); b.parts.get(key).push(q); }
+    }
+  }
   const group = b.build();
   group.userData.lightPosition = V(0, 3.04, 0);
   group.name = 'lamp-post';
   return { group };
 }
 
+/** Snowflakes printed on the winter banner. */
+function flakes(ctx, w, h) {
+  const rand = rng(77); ctx.strokeStyle = 'rgba(214,232,246,0.42)'; ctx.lineCap = 'round';
+  for (let i = 0; i < 26; i++) {
+    const x = rand() * w, y = h * (0.16 + rand() * 0.68), r = h * (0.05 + rand() * 0.09); ctx.lineWidth = Math.max(2, r * 0.13);
+    for (let k = 0; k < 6; k++) {
+      const a = k * Math.PI / 3 + i, c = Math.cos(a), s = Math.sin(a); ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + c * r, y + s * r);
+      for (const e of [-1, 1]) { const q = a + e * 0.75; ctx.moveTo(x + c * r * 0.6, y + s * r * 0.6); ctx.lineTo(x + c * r * 0.6 + Math.cos(q) * r * 0.32, y + s * r * 0.6 + Math.sin(q) * r * 0.32); }
+      ctx.stroke();
+    }
+  }
+}
+const FIR = [0x1f4527, 0x2a5630, 0x183a22], LIGHTS = [0xffb347, 0xff4b3a, 0xffc46b, 0x4fc3ff, 0x7be07a];
+/** Fir sprigs strung along points, with a light every few. */
+export function garland(b, rand, points, size = 0.09, lights = 3) {
+  points.forEach(([x, y, z], i) => {
+    for (let k = 0; k < 3; k++) b.add('matte', new THREE.ConeGeometry(size * (0.55 + rand() * 0.3), size * 2.1, 5), pick(rand, FIR), { p: [x + (rand() - 0.5) * size, y + (rand() - 0.5) * size, z + (rand() - 0.5) * size], r: [rand() * 6, rand() * 6, rand() * 6] });
+    if (i % lights === 0) b.add('bulb', new THREE.SphereGeometry(size * 0.30, 7, 5), LIGHTS[Math.floor(i / lights) % LIGHTS.length], { p: [x * 1.0 + size * 0.7 * Math.sign(x || 1), y, z + size * 0.5 * (rand() - 0.5)] });
+  });
+}
+/** A ribbon bow facing +Z. */
+export function ribbon(b, x, y, z, s = 1, col = 0xc0262d) {
+  for (const e of [-1, 1]) {
+    b.add('gloss', new THREE.TorusGeometry(0.07 * s, 0.026 * s, 6, 14).scale(1.25, 0.8, 1), col, { p: [x + e * 0.085 * s, y + 0.01 * s, z], r: [0, e * 0.35, e * 0.35] });
+    b.box('gloss', col, 0.045 * s, 0.17 * s, 0.014 * s, x + e * 0.05 * s, y - 0.11 * s, z, 0.1, 0, e * 0.35, 0.005);
+  }
+  b.add('gloss', new THREE.SphereGeometry(0.038 * s, 10, 8), col, { p: [x, y, z + 0.015 * s] });
+}
+
 // ---------------------------------------------------------------- start gate
-export function createStartGate({ halfWidth = 4.7, text = 'Mobu Amazing Race', seed = 21 } = {}) {
+export function createStartGate({ halfWidth = 4.7, text = season.winter ? 'Mobu Winter Race' : 'Mobu Amazing Race', seed = 21 } = {}) {
   const b = new Bake(seed), rand = rng(seed + 3);
   for (const s of [-1, 1]) {
     const z = s * halfWidth;
@@ -694,6 +793,14 @@ export function createStartGate({ halfWidth = 4.7, text = 'Mobu Amazing Race', s
     b.rod('matte', 0xb99a66, [0, 4.17, z], [0, 4.33, z], 0.012);
     b.add('matte', new THREE.TorusGeometry(0.095, 0.014, 5, 14), 0xb99a66, { p: [0, 4.38, z] });
   }
+  if (season.winter) {
+    const white = new THREE.Color(...SNOW);
+    b.add('snow', drift(0.22, 0.13, halfWidth * 2 + 0.5, rand), white, { p: [0, 4.48, 0] });
+    for (const s of [-1, 1]) b.add('snow', drift(0.42, 0.2, 0.42, rand), white, { p: [0, 4.79, s * halfWidth] });
+    icicles(b, rand, 46, (u) => [0.03, 4.33, (u - 0.5) * (halfWidth * 2 - 0.4)]);
+    // fir garlands wound up both posts, with lights in them
+    for (const s of [-1, 1]) garland(b, rand, Array.from({ length: 34 }, (_, i) => { const a = i * 0.62, r = 0.20; return [Math.sin(a) * r, 0.75 + i * 0.105, s * halfWidth + Math.cos(a) * r]; }), 0.075);
+  }
   const group = b.build();
 
   // cloth banner
@@ -714,11 +821,12 @@ export function createStartGate({ halfWidth = 4.7, text = 'Mobu Amazing Race', s
     const mascot = new Image();
     const draw = () => {
       const { width: w, height: h } = canvas;
-      ctx.fillStyle = '#b63d33'; ctx.fillRect(0, 0, w, h);
-      ctx.fillStyle = '#ecdcb6';
+      ctx.fillStyle = season.winter ? '#1f4f7d' : '#b63d33'; ctx.fillRect(0, 0, w, h);
+      if (season.winter) flakes(ctx, w, h);
+      ctx.fillStyle = season.winter ? '#e8f1f8' : '#ecdcb6';
       ctx.fillRect(0, h * 0.045, w, h * 0.045);
       ctx.fillRect(0, h * 0.91, w, h * 0.045);
-      ctx.strokeStyle = '#7b2720'; ctx.lineWidth = 3; ctx.setLineDash([12, 10]);
+      ctx.strokeStyle = season.winter ? '#a9c9e2' : '#7b2720'; ctx.lineWidth = 3; ctx.setLineDash([12, 10]);
       for (const y of [0.135, 0.865]) { ctx.beginPath(); ctx.moveTo(0, h * y); ctx.lineTo(w, h * y); ctx.stroke(); }
       ctx.setLineDash([]);
       let left = w * 0.03;
@@ -736,7 +844,7 @@ export function createStartGate({ halfWidth = 4.7, text = 'Mobu Amazing Race', s
       ctx.textBaseline = 'middle';
       ctx.lineJoin = 'round';
       ctx.lineWidth = px * 0.14;
-      ctx.strokeStyle = '#59231a';
+      ctx.strokeStyle = season.winter ? '#0f2c49' : '#59231a';
       ctx.fillStyle = '#fff1d8';
       ctx.strokeText(text, left + room / 2, h * 0.52);
       ctx.fillText(text, left + room / 2, h * 0.52);
@@ -799,6 +907,9 @@ export function createBunting(from, to, { sag = 0.9, seed = 9 } = {}) {
   const length = path.getLength();
   const b = new Bake(seed);
   b.add('matte', new THREE.TubeGeometry(path, 64, 0.016, 5, false), 0xa88a5c);
+  if (season.winter) for (let i = 0, k = Math.floor(length / 0.36); i < k; i++) { // fairy lights between the pennants
+    const p = path.getPointAt((i + 0.5) / k); b.add('bulb', new THREE.SphereGeometry(0.036, 7, 5).scale(1, 1.35, 1), LIGHTS[i % LIGHTS.length], { p: [p.x, p.y - 0.05, p.z] });
+  }
   b.build(group);
 
   const n = Math.max(3, Math.floor(length / 0.44));
@@ -809,7 +920,7 @@ export function createBunting(from, to, { sag = 0.9, seed = 9 } = {}) {
   });
   const colors = new Float32Array(n * 3), wind = new Float32Array(n * 3);
   const mesh = new THREE.InstancedMesh(g, pennantMaterial(), n);
-  const palette = [0xc4493e, 0xe4b550, 0x4f9a93, 0x8a72b5, 0xd2702c, 0xe8dcc0];
+  const palette = season.winter ? [0xb3252c, 0xeef3f7, 0x23563a, 0xd9a441, 0x8fbfe0, 0xeef3f7] : [0xc4493e, 0xe4b550, 0x4f9a93, 0x8a72b5, 0xd2702c, 0xe8dcc0];
   for (let i = 0; i < n; i++) {
     const t = (i + 0.7) / (n + 0.4);
     const p = path.getPointAt(t), x = path.getTangentAt(t);
@@ -892,6 +1003,7 @@ function strawMaterial() {
   const m = new THREE.MeshStandardNodeMaterial({ roughness: 0.88, side: THREE.DoubleSide });
   const fibres = mx_noise_float(positionLocal.mul(vec3(9, 34, 34))).mul(0.28).add(1);
   m.colorNode = tint().mul(fibres);
+  snowed(m);
   m.userData.shared = true;
   return (strawMat = m);
 }

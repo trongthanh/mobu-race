@@ -5,11 +5,15 @@ import * as THREE from 'three/webgpu';
 import { sin, cos, length, smoothstep, float, step, clamp } from 'three/tsl';
 import { createDaylight, localHour } from '../engine/daylight.js';
 import { lampField } from '../engine/tsl.js';
+import { season } from '../engine/season.js';
 import { instanceProp, createInstancePool } from '../engine/bake.js';
 import { courseUniforms, groundMaterial, lakeBedMaterial, createGrass, createPond, createDust } from './ground.js';
 import { createVegetation } from './vegetation.js';
 import { LAKE_LEVEL, waterClock, createRipples, createWater, createSpray, wake } from './water.js';
 import { createQuay, createStaging, createLampPile, createRowboat } from './lakeside.js';
+import { snowGroundMaterial, snowBedMaterial, createMarks, createSnowfall, winterTrail } from './snow.js';
+import { createIce, frozenPondMaterial } from './ice.js';
+import * as winterProps from './winter-props.js';
 import * as props from './props.js';
 
 const TAU = Math.PI * 2;
@@ -88,7 +92,7 @@ function buntingPole() {
  *  A generator: each `yield` is a chance to let a frame through. Props that only
  *  move are made once (`prop`) and are placed when the layout goes live. */
 function* buildLayout(L, key, { ground, bed }, prop) {
-  const { trackScale, lake } = key;
+  const { trackScale, lake } = key, winter = season.winter;
   const { a, b, bC, innerA, innerB, outerA, outerB, outerZ, flatA, flatB, lanePoint, groundHeight, pond, road } = L;
   const group = new THREE.Group(), standing = [];
   const stand = (item, x, y, z, yaw = 0) => standing.push({ item, x, y, z, yaw });
@@ -131,7 +135,7 @@ function* buildLayout(L, key, { ground, bed }, prop) {
     for (let i = 0; i <= segs; i++) { if (i % 40 === 0) yield; for (const d of cross) {
       const p = lanePoint(i / segs, d), g = i / segs * TAU, e = Math.abs(d);
       const crumble = 0.6 + 0.4 * Math.sin(g * 9 + wob[0]) * Math.sin(g * 23 + wob[1] + d);
-      const y = e > 6.3 ? -0.03 : e > 5.8 ? 0.012 : 0.044 + (e > 4.7 ? 0.075 * Math.exp(-(((e - 5.2) / 0.3) ** 2)) * crumble : 0);
+      const y = e > 6.3 ? -0.03 : e > 5.8 ? 0.012 : 0.044 + (e > 4.7 ? (winter ? 0.17 : 0.075) * Math.exp(-(((e - (winter ? 5.35 : 5.2)) / (winter ? 0.34 : 0.3)) ** 2)) * crumble : 0); // winter: ploughed banks
       pos.push(p.x, y, p.z);
     } }
     const w = cross.length;
@@ -207,10 +211,18 @@ function* buildLayout(L, key, { ground, bed }, prop) {
     group.add(props.createFence(pts).group);
   }
   const bales = [[0.42, 1.12], [0.47, 1.13], [2.62, 1.12], [3.7, 1.1], [5.45, 1.12], [5.5, 1.14]].map(([g, k]) => ({ x: Math.cos(g) * outerA * k * 1.12, z: Math.sin(g) * outerB * k * 1.2, yaw: g * 3 })).filter((p) => free(p.x, p.z, 0.8));
-  if (lake) bales.length = 0;
+  if (lake || winter) bales.length = 0;
   bales.forEach((p) => put(p.x, p.z, 1)); if (bales.length) group.add(instanceProp(prop('bale', props.createHayBale).group, bales));
   yield;
-  stand(prop('cart', props.createWoodenCart), -11.8, 0, outerZ + 2.2, 0.7);
+  if (winter) { // the festive corner, either side of the stand
+    stand(prop('sleigh', winterProps.createSleigh), -12.1, 0, outerZ + 1.9, 0.35);
+    stand(prop('snowman-a', () => winterProps.createSnowman({ seed: 1 })), -10.35, 0, outerZ + 0.55, 0.15 + Math.PI);
+    stand(prop('snowman-b', () => winterProps.createSnowman({ seed: 4, scarf: 0x2d6fa8, hat: 'wool' })), 10.4, 0, outerZ + 0.7, Math.PI - 0.3);
+    const across = lanePoint(0.965, -7.6), over = lanePoint(0.03, -7.4);
+    if (!lake) { stand(prop('snowman-c', () => winterProps.createSnowman({ seed: 7, scarf: 0x23563a, hat: 'wool' })), over.x, 0, over.z, 0.2); stand(prop('snowman-d', () => winterProps.createSnowman({ seed: 9, scarf: 0xd08a22 })), across.x, 0, across.z, -0.2); }
+    const canes = []; for (let i = -7; i <= 7; i++) if (i) for (const side of [-1, 1]) { const u = i * 2.1 / L.length, p = lanePoint(u, side * (lake ? 5.0 : 5.45)); if (lake && side > 0) continue; canes.push({ x: p.x, y: lake ? LAKE_LEVEL : 0.1, z: p.z, yaw: i > 0 ? 0 : Math.PI, s: 0.92 + (i * i % 3) * 0.06 }); }
+    group.add(instanceProp(prop('cane', winterProps.createCandyCane).group, canes));
+  } else stand(prop('cart', props.createWoodenCart), -11.8, 0, outerZ + 2.2, 0.7);
   group.add(instanceProp(prop('barrel', props.createBarrel).group, [{ x: 11.4, z: outerZ + 1.6 }, { x: 12.1, z: outerZ + 2.1, yaw: 1 }, { x: 11.6, z: outerZ + 2.6, yaw: 2, s: 0.92 }]));
 
   // ------------------------------------------------------------- animals
@@ -220,16 +232,17 @@ function* buildLayout(L, key, { ground, bed }, prop) {
   yield;
   herd('sheep', props.createSheep, flock);
   yield;
-  herd('pig', props.createPig, [...(lake ? [[a * 0.16, -b * 1.75 - 7]] : [[0.42 * innerA, 0.16 * innerB], [0.5 * innerA, -0.26 * innerB]]), [a * 0.05, -b * 1.75 - 6]]);
+  if (!winter) herd('pig', props.createPig, [...(lake ? [[a * 0.16, -b * 1.75 - 7]] : [[0.42 * innerA, 0.16 * innerB], [0.5 * innerA, -0.26 * innerB]]), [a * 0.05, -b * 1.75 - 6]]);
   yield;
-  herd('chicken', props.createChicken, [...(lake ? [] : [[0.24 * innerA, -0.34 * innerB], [0.28 * innerA, -0.28 * innerB]]), [-a * 1.17, -b * 1.63], [-a * 1.08, -b * 1.72], [a * 0.5, -outerB - 5.4]]);
+  if (!winter) herd('chicken', props.createChicken, [...(lake ? [] : [[0.24 * innerA, -0.34 * innerB], [0.28 * innerA, -0.28 * innerB]]), [-a * 1.17, -b * 1.63], [-a * 1.08, -b * 1.72], [a * 0.5, -outerB - 5.4]]);
 
   // ------------------------------------------------------------- planting
   yield;
   const trees = [], bushes = [], flowers = [], rocks = [];
   const reeds = [], lilies = [], lotus = [], floats = [];
   const mid = lake ? { x: L.island.rx * 0.12, z: -L.island.rz * 0.08 } : put(innerA * 0.08, -innerB * 0.02, 2);
-  trees.push({ ...mid, y: lake ? L.bedHeight(mid.x, mid.z) - 0.05 : 0, s: Math.min(1.05, 0.62 + trackScale * 0.3), yaw: 0.6, kind: 'oak' });
+  trees.push({ ...mid, y: lake ? L.bedHeight(mid.x, mid.z) - 0.05 : 0, s: Math.min(1.05, 0.62 + trackScale * 0.3) * (winter ? 1.25 : 1), yaw: 0.6, kind: winter ? 'pine' : 'oak', variant: winter ? 0 : undefined });
+  if (winter) { const top = trees[0], size = Math.round(top.s * 100) / 100; stand(prop(`trim${size}`, () => winterProps.createTreeTrim({ scale: size })), top.x, top.y, top.z, 0.6); }
   const wood = (x, z) => L.roll(x * 1.9 + 60, z * 1.9 - 20); // copses and clearings
   for (let i = 0, k = 0; i < 1500 && k < 30; i++) {
     const g = rand() * TAU, e = 0.98 + rand() * 0.62, x = Math.cos(g) * e * flatA, z = Math.sin(g) * e * flatB;
@@ -282,6 +295,10 @@ function* buildLayout(L, key, { ground, bed }, prop) {
       const g = k / 9 * TAU + rand() * 0.4, e = 0.62 + rand() * 0.22, cx = Math.cos(g) * innerA * e, cz = Math.sin(g) * innerB * e, n = 5 + Math.floor(rand() * 7);
       for (let i = 0; i < n; i++) { const q = i * 2.39996, d = 0.55 * Math.sqrt(i), x = cx + Math.cos(q) * d, z = cz + Math.sin(q) * d; if (Math.hypot((x - island.x) / island.rx, (z - island.z) / island.rz) < 1.15 || L.lateral(x, z) > -5.4) continue; lilies.push({ x, z, y: 0, s: 0.8 + rand() * 0.55, yaw: rand() * TAU }); if (rand() < 0.42) lotus.push({ x: x + 0.1, z, y: 0, s: 1 + rand() * 0.6, yaw: rand() * TAU }); }
     }
+    if (winter) { // the rink's banks, with fir tops for markers
+      const bank = lilies.map((q, i) => ({ ...q, y: LAKE_LEVEL - 0.02, s: 0.75 + q.s * 0.45, yaw: q.yaw }));
+      group.add(instanceProp(prop('berm', winterProps.createBerm).group, bank), instanceProp(prop('marker', winterProps.createMarker).group, bank.filter((_, i) => i % 9 === 4).map((q) => ({ ...q, s: 0.9 + (q.s % 0.3) }))));
+    }
     for (let z = bC - 4.55; z <= bC + 4.75; z += 0.30) floats.push({ x: 0, z, y: 0, s: 1, yaw: 0 });
     stand(prop('rowboat-a', createRowboat), -island.rx * 1.12 - 1.1, LAKE_LEVEL, island.rz * 0.35, 0.35);
     stand(prop('rowboat-b', () => createRowboat({ paint: 0x4a87a6, seed: 73 })), island.rx * 0.95 + 1.4, LAKE_LEVEL, -island.rz * 0.72, -0.9);
@@ -311,10 +328,11 @@ const sameCourse = (p, q) => Boolean(p && q) && p.trackScale === q.trackScale &&
  *  lights, grass, props and every compiled shader stay. */
 export function createCourse({ trackScale = 1, raceType = 'mobu', renderer, hour = localHour() } = {}) {
   const scene = new THREE.Scene();
-  scene.userData.edition = 'classic';
-  const day = createDaylight(scene, renderer, { radius: 620, fogFar: 430 });
-  const course = courseUniforms(), ground = groundMaterial(course), pondMesh = createPond(course), pool = createInstancePool();
-  const bed = lakeBedMaterial(), ripples = createRipples(renderer), lake = createWater({ ripples }), spray = createSpray();
+  const winter = season.winter; scene.userData.edition = winter ? 'winter' : 'classic';
+  const day = createDaylight(scene, renderer, { radius: 620, fogFar: winter ? 330 : 430 });
+  const course = courseUniforms(), marks = winter ? createMarks(renderer) : null, ground = winter ? snowGroundMaterial(course, marks) : groundMaterial(course), pondMesh = createPond(course, winter ? frozenPondMaterial(course) : null), pool = createInstancePool();
+  const bed = winter ? snowBedMaterial() : lakeBedMaterial(), ripples = winter ? null : createRipples(renderer), lake = winter ? createIce({ marks }) : createWater({ ripples }), spray = createSpray();
+  const snowfall = winter ? createSnowfall() : null; if (snowfall) scene.add(snowfall.mesh);
   bed.userData.shared = lake.mesh.material.userData.shared = true;
   ground.userData.shared = pondMesh.material.userData.shared = true;
   scene.add(pondMesh, lake.mesh, spray.mesh);
@@ -334,7 +352,7 @@ export function createCourse({ trackScale = 1, raceType = 'mobu', renderer, hour
   const gateLights = [-4.7, 4.7].map((d) => {
     const l = new THREE.PointLight(0xffa552, 0, 17, 1.7); l.userData.d = d; scene.add(l); return l;
   });
-  const dust = createDust(scene);
+  const dust = createDust(scene, winter ? { size: 1500, tint: [0.95, 0.98, 1.04], density: 0.34 } : undefined);
 
   let live = null, pending = null;
   const keyFor = (scale, type) => ({ trackScale: scale, lake: type === 'lake' });
@@ -361,18 +379,19 @@ export function createCourse({ trackScale = 1, raceType = 'mobu', renderer, hour
     scene, day, setHour, photoreal: true, waterLevel: LAKE_LEVEL,
     get trackScale() { return live?.key.trackScale; },
     get raceType() { return live?.key.lake ? 'lake' : 'mobu'; },
-    createTrail: (seed) => (live.key.lake ? wake(ripples, spray, seed) : dust.trail(seed)),
-    setDetail(q) { grass.setDensity({ cinematic: 1, balanced: 0.8, speed: 0.35 }[q] ?? 1); lake.setDetail(q); },
+    createTrail: (seed, racer) => (winter ? winterTrail({ marks, powder: dust, seed, racer, level: live.key.lake ? LAKE_LEVEL : 0.05 }) : live.key.lake ? wake(ripples, spray, seed) : dust.trail(seed)),
+    setDetail(q) { grass.setDensity({ cinematic: 1, balanced: 0.8, speed: 0.35 }[q] ?? 1); lake.setDetail(q); snowfall?.setDensity({ cinematic: 1, balanced: 0.8, speed: 0.5 }[q] ?? 1); },
     animate(t, camera) {
       dust.update(t); if (camera) grass.follow(camera);
       const now = performance.now() / 1000, dt = now - lastFrame; lastFrame = now;
-      if (live.key.lake) {
+      snowfall?.update(now, camera);
+      if (live.key.lake || winter) {
         waterClock.value = t;
         if (camera) { // simulate the water in front of the lens
           camera.getWorldDirection(look); const down = Math.min(26, camera.position.y / Math.max(0.12, -look.y)), flat = Math.hypot(look.x, look.z) || 1, ahead = Math.min(22, down * flat);
           focus.set(camera.position.x + look.x / flat * ahead, camera.position.z + look.z / flat * ahead);
         }
-        ripples.step(dt, t, focus);
+        if (winter) marks.flush(focus); else ripples.step(dt, t, focus);
       }
       for (const { item } of live.standing) item.animate?.(t);
     },
@@ -400,7 +419,7 @@ export function createCourse({ trackScale = 1, raceType = 'mobu', renderer, hour
       for (const { item, x, y, z, yaw } of standing) { item.group.position.set(x, y, z); item.group.rotation.y = yaw; group.add(item.group); }
       scene.add(group);
       course.set(L); pondMesh.userData.place(L.pond);
-      pondMesh.visible = dust.mesh.visible = !key.lake; lake.mesh.visible = spray.mesh.visible = key.lake;
+      pondMesh.visible = !key.lake; dust.mesh.visible = winter || !key.lake; lake.mesh.visible = key.lake; spray.mesh.visible = key.lake && !winter; marks?.forget();
       lake.place(L.aC + 6.9, L.bC + 6.9);
       lampField.radii.value.set(L.aC, L.bC); lampField.length.value = L.length; lampField.count.value = lamps; lampField.lateral.value = -6.3;
       for (const l of gateLights) l.position.set(0.4, 2.35, L.bC + l.userData.d);

@@ -3,6 +3,7 @@
 // body breathes, looks around and cheers through articulated elbows.
 import * as THREE from 'three';
 import { bakeRigid } from './engine/bake.js';
+import { season } from './engine/season.js';
 
 const SKIN = [0xffdab9, 0xeebc93, 0xd79a6e, 0xb97b55, 0x86543e];
 const HAIR = [0x392b2a, 0x664232, 0xc78a45, 0x934c38, 0xbbb5ac, 0x35465d];
@@ -44,7 +45,11 @@ export function visitorStyleFromSeed(seed) {
 
 /** `baked` collapses ~50 small meshes into one skinned draw for the grandstand. */
 export function createWatcher({ seed = 1, baked = false } = {}) {
-  const style = visitorStyleFromSeed(seed);
+  const style = visitorStyleFromSeed(seed), winter = season.winter;
+  if (winter) { // wrapped up warm: the same people, sensibly dressed
+    if (style.outfit === 'dress') style.outfit = 'cardigan';
+    if (style.hairstyle === 'cap' || style.hairstyle === 'swept' || style.hairstyle === 'curls') style.hairstyle = 'beanie';
+  }
   const group = new THREE.Group();
   group.name = 'visitor';
   group.userData.style = style;
@@ -126,6 +131,11 @@ export function createWatcher({ seed = 1, baked = false } = {}) {
     ellipsoid(upper, 'flower-center', material(0xf0c960), -0.10, 0.25, 0.212, 0.024, 0.024, 0.012);
   }
 
+  const scarfWool = material([0xc23b3b, 0x2f6fa3, 0x3d7a4f, 0xd79a35, 0xf0e8da][seed % 5], 0.95);
+  if (winter) {
+    for (const [y, r, tilt] of [[0.475, 0.135, 0.06], [0.43, 0.15, -0.05]]) { const wrap = new THREE.Mesh(new THREE.TorusGeometry(r, 0.052, 8, 22), scarfWool); wrap.rotation.x = Math.PI / 2 + tilt; wrap.position.set(0, y, 0.01); upper.add(wrap); }
+    for (const [x, l] of [[0.07, 0.30], [0.125, 0.22]]) { const tail = new THREE.Mesh(new THREE.BoxGeometry(0.07, l, 0.03), scarfWool); tail.position.set(x, 0.42 - l / 2, 0.215); tail.rotation.set(-0.10, 0.2, 0.05); upper.add(tail); const end = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.03, 0.033), cream); end.position.set(x + 0.004, 0.45 - l, 0.222); end.rotation.copy(tail.rotation); upper.add(end); }
+  }
   const arms = [], elbows = [];
   for (const side of [-1, 1]) {
     const shoulder = new THREE.Group(); shoulder.position.set(side * 0.235, 0.39, 0); upper.add(shoulder);
@@ -133,8 +143,8 @@ export function createWatcher({ seed = 1, baked = false } = {}) {
     const elbow = new THREE.Group(); elbow.position.y = -0.23; shoulder.add(elbow);
     capsule(elbow, cloth, 0.08, 0.10, 0, -0.045, 0);
     capsule(elbow, cream, 0.082, 0.016, 0, -0.125, 0);
-    ellipsoid(elbow, 'mitten-hand', skin, 0, -0.208, 0.014, 0.078, 0.089, 0.068);
-    ellipsoid(elbow, 'thumb', skin, -side * 0.063, -0.186, 0.035, 0.032, 0.048, 0.031);
+    ellipsoid(elbow, 'mitten-hand', winter ? scarfWool : skin, 0, -0.208, 0.014, 0.078, 0.089, 0.068);
+    ellipsoid(elbow, 'thumb', winter ? scarfWool : skin, -side * 0.063, -0.186, 0.035, 0.032, 0.048, 0.031);
     arms.push(shoulder); elbows.push(elbow);
   }
 

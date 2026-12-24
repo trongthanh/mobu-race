@@ -1,6 +1,7 @@
 // Shared surface sampling: water geometry, buoyancy and wake heights use the
 // same waves and clock. Cosmetic motion never changes authoritative progress.
 import * as THREE from 'three';
+import { season } from './engine/season.js';
 
 /** Travelling waves: [x wavenumber, z wavenumber, angular speed, amplitude].
  *  The photoreal lake evaluates the same table on the GPU. */
@@ -10,6 +11,7 @@ export const WATER_LEVEL = 0.16;
 
 export function waterAt(x, z, t, level = WATER_LEVEL) {
   let height = level, dx = 0, dz = 0;
+  if (season.winter) return { height, dx, dz }; // frozen
   for (const [kx, kz, speed, amp] of WAVES) {
     const a = x * kx + z * kz - t * speed, slope = amp * Math.cos(a);
     height += amp * Math.sin(a); dx += slope * kx; dz += slope * kz;
@@ -49,7 +51,7 @@ export function createSurfaceTrail(scene, lake, seed) {
     : new THREE.IcosahedronGeometry(1, 0);
   const particles = Array.from({ length: count }, () => {
     const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
-      color: lake ? 0xd7f6ed : 0xc7a477, transparent: true, opacity: 0, depthWrite: false,
+      color: season.winter ? 0xf4f9ff : lake ? 0xd7f6ed : 0xc7a477, transparent: true, opacity: 0, depthWrite: false,
       side: THREE.DoubleSide,
     }));
     mesh.visible = false;

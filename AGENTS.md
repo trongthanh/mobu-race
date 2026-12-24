@@ -20,6 +20,8 @@ PLAN.md for the original brief.
 - `node tests/daylight-check.mjs` — sun position by hour, deterministic course layouts, lake depth.
 - `node tests/crowd-check.mjs` — distant versions keep outline and pose, shadow stand-ins fit,
   tags never overlap, the governor lowers resolution only when that buys speed.
+- `node tests/winter-check.mjs` — `/winter` route in both servers, seeded winter outfits,
+  flat ice, and Mobu's stride through the floor of the duck sled.
 - `node tests/moon-check.mjs` — seeded lantern shapes, carry poses, ground clearance,
   disposal and fixed lighting budget for the `/moon` Mid-Autumn edition.
 - `node tests/scenery-check.mjs` — track-facing house facades in both editions;
@@ -57,6 +59,12 @@ Cloudflare build triggered by Git.
 - `cloudflare/worker.js` — Cloudflare adapter: `RaceRoom` Durable Object + `WebSocketPair`
   wiring around `createGameLogic`. Entrypoint routes `/ws` to the DO.
 - `public/js/main.js` — client: WS handling, race scene, cameras, HUD, localStorage.
+- `/winter` (also `/winter/`) is a private-race skin on the photoreal course. `main.js` sets
+  `season.winter` before anything is built and material makers branch on it in JavaScript, so
+  other editions compile their usual shaders: never read it inside a TSL graph or per race.
+  Winter clothes carry `season: 'winter'` in `WARDROBE` and must stay out of ordinary outfits.
+  On the ice the craft is a sled (`createDuckBoat({ sled })`): no skates and no duck legs;
+  Mobu's own feet reach the ice through its floor.
 - `/moon` (also `/moon/`) is a private-race presentation skin, not a new race type.
   Pass `edition: 'moon'` into every world rebuild; only land racers receive
   `createMobu({ lanternSeed })` derived from their existing costume seed. Keep `/`

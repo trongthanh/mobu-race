@@ -125,6 +125,44 @@ export function createRipples(renderer, { size = 54, cells = 768, sources = 256 
   };
 }
 
+/** What a ray leaving the surface along R (world space) meets on screen: colour, and
+ *  how far to trust it. Marches the depth buffer. */
+export function marchReflection(R, marches) {
+  const sceneAt = (c) => getViewPosition(c, viewportDepthTexture(c).r, cameraProjectionMatrixInverse);
+  return Fn(() => {
+    const o = positionView.toVar(), r = cameraViewMatrix.mul(vec4(R, 0)).xyz.toVar();
+    const jitter = interleavedGradientNoise(screenCoordinate.xy.add(waterClock.mul(60).floor().mod(32).mul(5.588)));
+    const growth = float(3.0).pow(float(4).div(float(marches))), t = float(0.10).toVar(), reach = float(0.22).mul(jitter.mul(0.8).add(0.6)).toVar();
+    const hit = float(0).toVar(), lo = float(0).toVar(), hi = float(0).toVar();
+    Loop({ start: int(0), end: marches, type: 'int', condition: '<' }, () => {
+      lo.assign(t); t.addAssign(reach); reach.mulAssign(growth);
+      const q = o.add(r.mul(t)).toVar();
+      If(q.z.greaterThan(-0.3), () => { Break(); });
+      const c2 = getScreenPosition(q, cameraProjectionMatrix).toVar();
+      If(c2.x.lessThan(0).or(c2.x.greaterThan(1)).or(c2.y.lessThan(0)).or(c2.y.greaterThan(1)), () => { Break(); });
+      const gap = sceneAt(c2).z.sub(q.z).toVar();
+      If(gap.greaterThan(0).and(gap.lessThan(t.sub(lo).mul(1.4).add(0.25))), () => { hit.assign(1); hi.assign(t); Break(); });
+    });
+    const colour = vec4(0).toVar();
+    If(hit.greaterThan(0.5), () => {
+      Loop({ start: int(0), end: int(5), type: 'int', condition: '<', name: 'k' }, () => {
+        const mid = lo.add(hi).mul(0.5).toVar(), q = o.add(r.mul(mid)).toVar();
+        If(sceneAt(getScreenPosition(q, cameraProjectionMatrix)).z.greaterThan(q.z), () => { hi.assign(mid); }).Else(() => { lo.assign(mid); });
+      });
+      const c2 = getScreenPosition(o.add(r.mul(hi)), cameraProjectionMatrix).toVar(), rim = min(min(c2.x, c2.x.oneMinus()), min(c2.y, c2.y.oneMinus()));
+      colour.assign(vec4(viewportSharedTexture(c2).rgb.min(12), smoothstep(0, 0.07, rim)));
+    });
+    return colour;
+  })();
+}
+/** The sky as a mirror sees it. Give it the scene's environment with set(). */
+export function skyProbe(R, level) {
+  const sky = pmremTexture(new THREE.Texture(), vec3(0, 1, 0), float(0.05)); // replaced by set()
+  const blank = sky.value; blank.isRenderTargetTexture = true; blank.isPMREMTexture = true; blank.image = { width: 768, height: 1024 };
+  sky.uvNode = R; sky.levelNode = level;
+  return { node: sky, set(t) { if (t) sky.value = t; } };
+}
+
 // ---------------------------------------------------------------- surface
 export function createWater({ ripples }) {
   const span = uniform(new THREE.Vector2(1, 1)), marches = uniform(18, 'int');
@@ -138,9 +176,6 @@ export function createWater({ ripples }) {
   const m = new THREE.MeshStandardNodeMaterial({ transparent: true, metalness: 0 });
   m.depthWrite = true;
   m.positionNode = displaced(positionLocal.add(vec3(0, waveAt(positionLocal.xz.mul(span)).x, 0)));
-
-  const sky = pmremTexture(new THREE.Texture(), vec3(0, 1, 0), float(0.05)); // replaced by setEnvironment()
-  const blank = sky.value; blank.isRenderTargetTexture = true; blank.isPMREMTexture = true; blank.image = { width: 768, height: 1024 };
 
   const p = positionWorld.xz, eye = cameraPosition.sub(positionWorld), dist = length(eye), V = eye.div(dist);
   // --- normal: long waves, wind ripples that thin out with distance, wakes
@@ -173,32 +208,8 @@ export function createWater({ ripples }) {
 
   // --- above: march the reflected ray through the depth buffer
   const R = Fn(() => { const r = reflect(V.negate(), normalize(mix(N, vec3(0, 1, 0), far.mul(0.55)))); return normalize(vec3(r.x, abs(r.y).max(0.015), r.z)); })().toVar('reflected');
-  const march = Fn(() => {
-    const o = positionView.toVar(), r = cameraViewMatrix.mul(vec4(R, 0)).xyz.toVar();
-    const jitter = interleavedGradientNoise(screenCoordinate.xy.add(waterClock.mul(60).floor().mod(32).mul(5.588)));
-    const growth = float(3.0).pow(float(4).div(float(marches))), t = float(0.10).toVar(), reach = float(0.22).mul(jitter.mul(0.8).add(0.6)).toVar();
-    const hit = float(0).toVar(), lo = float(0).toVar(), hi = float(0).toVar();
-    Loop({ start: int(0), end: marches, type: 'int', condition: '<' }, () => {
-      lo.assign(t); t.addAssign(reach); reach.mulAssign(growth);
-      const q = o.add(r.mul(t)).toVar();
-      If(q.z.greaterThan(-0.3), () => { Break(); });
-      const c2 = getScreenPosition(q, cameraProjectionMatrix).toVar();
-      If(c2.x.lessThan(0).or(c2.x.greaterThan(1)).or(c2.y.lessThan(0)).or(c2.y.greaterThan(1)), () => { Break(); });
-      const gap = sceneAt(c2).z.sub(q.z).toVar();
-      If(gap.greaterThan(0).and(gap.lessThan(t.sub(lo).mul(1.4).add(0.25))), () => { hit.assign(1); hi.assign(t); Break(); });
-    });
-    const colour = vec4(0).toVar();
-    If(hit.greaterThan(0.5), () => {
-      Loop({ start: int(0), end: int(5), type: 'int', condition: '<', name: 'k' }, () => {
-        const mid = lo.add(hi).mul(0.5).toVar(), q = o.add(r.mul(mid)).toVar();
-        If(sceneAt(getScreenPosition(q, cameraProjectionMatrix)).z.greaterThan(q.z), () => { hi.assign(mid); }).Else(() => { lo.assign(mid); });
-      });
-      const c2 = getScreenPosition(o.add(r.mul(hi)), cameraProjectionMatrix).toVar(), rim = min(min(c2.x, c2.x.oneMinus()), min(c2.y, c2.y.oneMinus()));
-      colour.assign(vec4(viewportSharedTexture(c2).rgb.min(12), smoothstep(0, 0.07, rim)));
-    });
-    return colour;
-  })().toVar('marched');
-  sky.uvNode = R; sky.levelNode = mix(0.06, 0.22, far);
+  const march = marchReflection(R, marches).toVar('marched');
+  const probe = skyProbe(R, mix(0.06, 0.22, far)), sky = probe.node;
   // Off screen, a low ray would still meet the wooded rim of the valley.
   const woods = smoothstep(0.15, 0.03, R.y.add(noise(vec2(R.x, R.z).mul(0.9)).g.sub(0.5).mul(0.11)));
   const heavens = mix(sky.min(3.2), vec3(0.055, 0.085, 0.040).mul(light.mul(0.95).add(0.05)).add(vec3(dayUniforms.haze).mul(0.10)), woods.mul(0.8));
@@ -224,7 +235,7 @@ export function createWater({ ripples }) {
   return {
     mesh,
     place(rx, rz) { span.value.set(rx, rz); mesh.scale.set(rx, 1, rz); },
-    setEnvironment(t) { if (t) sky.value = t; },
+    setEnvironment: probe.set,
     setDetail(q) { marches.value = { cinematic: 24, balanced: 17, speed: 11 }[q] ?? 17; },
   };
 }

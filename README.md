@@ -48,6 +48,15 @@ Ground textures are CC0 from Poly Haven (`public/assets/textures/ATTRIBUTION.md`
 
 Open http://localhost:3000 for a complete private race in the current tab. Open http://localhost:3000/live in one tab per participant for the real-time multiplayer race.
 
+### Winter edition ⛄
+
+Open **http://localhost:3000/winter** (also `/winter/`; the ordinary welcome card links to it) for a private race in the snow:
+- The photoreal WebGPU valley under snow, with a light shower, a low winter sun, frosted trees, and icicles.
+- Fairy lights, a decorated fir, snowmen, candy canes, wreaths and a sleigh of parcels.
+- Everyone wraps up: puffers, jumpers, duffel coats, scarves, mittens, boots and woolly hats.
+- **Frozen Duck Derby**: the lake is ice, and each Mobu runs a duck-shaped sled across it with his legs through the floor.
+- Browsers without WebGPU get a simpler snowy valley with the same outfits and sleds.
+
 ### Mid-Autumn Festival edition 🏮
 
 Open **http://localhost:3000/moon** (also `/moon/`) for a private **Tết Trung Thu** race.
@@ -66,6 +75,7 @@ Tests:
 pnpm test           # WebSocket protocol / race-logic integration test
 node tests/plan-check.mjs   # statistical check of pack pacing, drama, no stalls
 node tests/mobu-check.mjs   # headless mobu rig invariants (MOBU.md §10)
+node tests/winter-check.mjs # /winter route, seeded winter outfits, solid ice, duck sled stride
 node tests/moon-check.mjs   # seeded lantern shapes, carry poses, disposal, lighting budget
 node tests/scenery-check.mjs # track-facing houses, Moon-only goats/palms, grounded geometry
 node tests/surface-check.mjs # waves, buoyancy, Mobu aboard his pedal boat, foot contact, trail pools
@@ -171,6 +181,9 @@ cloudflare/worker.js   Cloudflare adapter: Durable Object + WebSocketPair around
 public/js/main.js      Route-aware private/live client control, UI, cameras, race rendering
 public/js/race-plan.js Shared offline race-plan and start-grid generator
 public/js/environment.js  Procedural cozy world (oval track, trees, houses, lights)
+public/js/engine/season.js  The winter switch and snow cover for any material
+public/js/world/snow.js     Snowfield, footprints and tracks, falling snow, breath and powder
+public/js/world/ice.js      The frozen lake; world/winter-props.js holds the decorations
 public/js/moon-festival.js Mid-Autumn moon, stars, track and audience lantern canopies
 public/js/countryside.js Moon-only goat/palm builders and shared house-facing helper
 public/js/lanterns.js   Eleven seeded, framed paper lanterns and hand-held bamboo carrier

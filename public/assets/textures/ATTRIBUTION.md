@@ -13,3 +13,4 @@ versions, recompressed for the web.
 | `planks` | https://polyhaven.com/a/brown_planks_03 |
 | `roof` | https://polyhaven.com/a/clay_roof_tiles_02 |
 | `rock` | https://polyhaven.com/a/rock_boulder_dry |
+| `snow` | https://polyhaven.com/a/snow_02 |

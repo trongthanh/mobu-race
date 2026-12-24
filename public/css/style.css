@@ -705,6 +705,18 @@ body.moon-race { background: #17243d; color: #583348; }
 .moon-race #congratsTitle { color: #ffe4a0; }
 .moon-race #editionLink { color: #8f4557; }
 
+/* The winter skin: frosted panels, pine green and berry red. */
+body.winter-race { background: #cfdfec; color: #2f4356; }
+.winter-race .panel { background: #f6fafdf2; border-color: #9dbcd3; box-shadow: 0 6px 0 #5d7f9a66, 0 12px 32px #12304a40; }
+.winter-race #join.overlay.panel { background: #f8fbfd; border-color: #8fb3cd; }
+.winter-race #logo { color: #1f4f7d; }
+.winter-race #subtitle { color: #4d6c85; }
+.winter-race .btn-green { background: #b5303a; border-bottom-color: #7c1d26; }
+.winter-race .btn-secondary { background: #3f7a5b; border-bottom-color: #28523c; color: #fff; }
+.winter-race input:focus, .winter-race textarea:focus, .winter-race select:focus { border-color: #2f6fa3; }
+.winter-race #congratsTitle { color: #e9f5ff; }
+.winter-race #editionLink { color: #2f6fa3; }
+
 /* Keep the race controls at their usable 170px width on very narrow phones.
    The spectator panel yields width instead of overlapping the controls. */
 @media (max-width: 380px) {

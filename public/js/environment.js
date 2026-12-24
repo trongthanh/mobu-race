@@ -7,6 +7,7 @@
 // into the fog, a pond sits in the infield, and the valley is dressed with
 // trees, bushes, farm animals, hay bales and a windmill.
 
+import { season } from './engine/season.js';
 import * as THREE from 'three';
 import { waterAt, createLakeGeometry } from './surface.js';
 import { addMoonSky, addFestivalLights } from './moon-festival.js';
@@ -27,7 +28,15 @@ function mulberry32(seed) {
 const SKY_ZENITH = 0x74b9e3;
 const FOG = 0xdcead8;
 
+// The winter edition of this simple valley: the same shapes with the season's paint.
+const tone = new THREE.Color(), hsl = {};
+function wintry(color) {
+  tone.set(color).getHSL(hsl);
+  const green = hsl.h > 0.17 && hsl.h < 0.45 && hsl.s > 0.15, autumn = color === 0xd9822b || color === 0xc9a83a;
+  return green ? tone.setHSL(0.50, 0.14, 0.62 + hsl.l * 0.42) : autumn ? tone.set(0xc9cfd2) : tone;
+}
 function stdMat(color, opts = {}) {
+  if (season.winter) color = wintry(color).getHex();
   return new THREE.MeshStandardMaterial(Object.assign({ color, roughness: 0.9, metalness: 0.0 }, opts));
 }
 
@@ -57,8 +66,8 @@ function mistTexture() {
 
 export function createWorld(opts = {}) {
   const isLake = opts.raceType === 'lake';
-  const isMoon = opts.edition === 'moon';
-  const fogColor = isMoon ? 0x17243d : FOG;
+  const isMoon = opts.edition === 'moon', isWinter = opts.edition === 'winter';
+  const fogColor = isMoon ? 0x17243d : isWinter ? 0xdfe9f2 : FOG;
   const trackScale = opts.trackScale || 1;
   const a = 26 * trackScale;
   const b = 15 * trackScale;
@@ -69,10 +78,10 @@ export function createWorld(opts = {}) {
   const fogFar = a * 6.2 + 150;
   scene.background = new THREE.Color(fogColor);
   scene.fog = new THREE.Fog(fogColor, a * 1.4, fogFar);
-  scene.userData.edition = isMoon ? 'moon' : 'classic';
+  scene.userData.edition = opts.edition ?? 'classic';
 
   // ---------- lights ----------
-  const hemi = new THREE.HemisphereLight(isMoon ? 0x9fbce9 : 0xfff3d6, isMoon ? 0x202139 : 0x7c9a4d, isMoon ? 0.65 : 0.9);
+  const hemi = new THREE.HemisphereLight(isMoon ? 0x9fbce9 : isWinter ? 0xf2f7ff : 0xfff3d6, isMoon ? 0x202139 : isWinter ? 0xb9cde0 : 0x7c9a4d, isMoon ? 0.65 : isWinter ? 1.5 : 0.9);
   scene.add(hemi);
   const sun = new THREE.DirectionalLight(isMoon ? 0xcbdcff : 0xfff2d9, isMoon ? 1.15 : 1.5);
   sun.position.set(isMoon ? -a * 1.2 : a * 1.2, 42, isMoon ? -a * 2.2 : -b);
@@ -122,9 +131,9 @@ export function createWorld(opts = {}) {
   const RINGS = 110, SEGS = 96;
   {
     const pos = [], col = [], idx = [];
-    const cGrassA = new THREE.Color(isMoon ? 0x24464a : 0x66b13b);
-    const cGrassB = new THREE.Color(isMoon ? 0x3d6364 : 0x8ccd55);
-    const cSage = new THREE.Color(isMoon ? 0x39465c : 0xa8bf68); // drier tint up the slopes
+    const cGrassA = new THREE.Color(isMoon ? 0x24464a : isWinter ? 0xdde8f1 : 0x66b13b);
+    const cGrassB = new THREE.Color(isMoon ? 0x3d6364 : isWinter ? 0xf3f7fa : 0x8ccd55);
+    const cSage = new THREE.Color(isMoon ? 0x39465c : isWinter ? 0xcbd9e6 : 0xa8bf68); // drier tint up the slopes
     const tmpC = new THREE.Color();
     for (let i = 0; i <= RINGS; i++) {
       const t = i / RINGS;
@@ -296,7 +305,7 @@ export function createWorld(opts = {}) {
   if (!isLake) courseShape.holes.push(hole);
   const course = new THREE.Mesh(
     isLake ? createLakeGeometry(outerA, outerB) : new THREE.ShapeGeometry(courseShape, 48),
-    stdMat(isLake ? 0x439ea9 : 0xd9b380, isLake ? { roughness: 0.25, metalness: 0.22 } : {})
+    stdMat(isLake ? (isWinter ? 0xa9cfe0 : 0x439ea9) : isWinter ? 0xe3e2e0 : 0xd9b380, isLake ? (isWinter ? { roughness: 0.35 } : { roughness: 0.25, metalness: 0.22 }) : {})
   );
   course.rotation.x = -Math.PI / 2;
   course.position.y = 0.02;
@@ -324,7 +333,7 @@ export function createWorld(opts = {}) {
     m.receiveShadow = true;
     group.add(m);
   }
-  edgeRing(outerA, outerB, 0.7, 0.03, isLake ? 0xd8c79c : 0xb8925f);
+  edgeRing(outerA, outerB, 0.7, 0.03, isWinter ? 0xf0f5f9 : isLake ? 0xd8c79c : 0xb8925f);
   if (!isLake) edgeRing(innerA - 0.7, innerB - 0.7, 0.7, 0.03, 0xb8925f);
 
   // Instead of plastic buoys, the lake's lane rails are a procession of
@@ -335,7 +344,7 @@ export function createWorld(opts = {}) {
     // texture or shader dependency.
     const glintMat = new THREE.MeshBasicMaterial({ color: 0xc9eef0, transparent: true, opacity: 0.2, depthWrite: false });
     const glintGeo = new THREE.RingGeometry(0.24, 0.29, 12, 1, 0.3, Math.PI * 1.25);
-    for (let i = 0; i < 42; i++) {
+    if (!isWinter) for (let i = 0; i < 42; i++) {
       const ang = i * 2.39996;
       const r = Math.sqrt(((i * 37) % 41) / 42) * 0.86;
       const glint = new THREE.Mesh(glintGeo, glintMat.clone());
@@ -351,7 +360,7 @@ export function createWorld(opts = {}) {
     const centerMat = stdMat(0xf7ce45);
     const padGeo = new THREE.CircleGeometry(0.26, 10, 0.25, Math.PI * 1.7);
     const petalGeo = new THREE.SphereGeometry(0.105, 8, 6);
-    for (const lateral of [-4.72, 4.72]) {
+    if (!isWinter) for (const lateral of [-4.72, 4.72]) {
       for (let i = 0; i < 56; i++) {
         const p = lanePoint(i / 56, lateral);
         const pad = new THREE.Mesh(padGeo, padMat);
@@ -517,7 +526,7 @@ export function createWorld(opts = {}) {
   // banner lettering on both large faces of the fabric (the ±X sides racers
   // approach from). Fit within the text's own rectangle, leaving the mascot
   // untouched; remeasure when Reddit Sans replaces the fallback font.
-  const bannerText = isMoon ? 'Mid-Autumn Race' : 'Mobu Amazing Race';
+  const bannerText = isMoon ? 'Mid-Autumn Race' : isWinter ? 'Mobu Winter Race' : 'Mobu Amazing Race';
   const bFontSize = 100;
   const bannerFont = (size) => `800 ${size}px 'Reddit Sans', 'Trebuchet MS', sans-serif`;
   const bannerTextH = 1.06;
@@ -737,7 +746,7 @@ export function createWorld(opts = {}) {
     const colors = [0xff6f91, 0xffd54f, 0xba68c8, 0xff8a65];
     const stemGeo = new THREE.CylinderGeometry(0.03, 0.03, 0.3, 5);
     const headGeo = new THREE.SphereGeometry(0.14, 8, 6);
-    const n = 5 + Math.floor(rand() * 4);
+    const n = 5 + Math.floor(rand() * 4); if (isWinter) return; // asleep under the snow
     for (let i = 0; i < n; i++) {
       const fx = (rand() - 0.5) * 2.2, fz = (rand() - 0.5) * 2.2;
       const stem = new THREE.Mesh(stemGeo, stdMat(0x4c9a2a));
@@ -1225,8 +1234,16 @@ export function createWorld(opts = {}) {
     mists.push({ sp, x, i });
   }
 
+  let flakes = null;
+  if (isWinter) { // a light shower over the whole course
+    const n = 2600, at = new Float32Array(n * 3); for (let i = 0; i < n; i++) at.set([(rand() - 0.5) * a * 4, rand() * 18, (rand() - 0.5) * b * 5], i * 3);
+    flakes = new THREE.InstancedMesh(new THREE.OctahedronGeometry(0.035, 0), new THREE.MeshBasicMaterial({ color: 0xffffff }), n); flakes.frustumCulled = false; flakes.userData.from = at; group.add(flakes);
+  }
+  const flakeAt = new THREE.Matrix4();
+
   // ---------- gentle life: wind, mist, clouds ----------
   function animate(t) {
+    if (flakes) { const f = flakes.userData.from; for (let i = 0; i < flakes.count; i++) flakes.setMatrixAt(i, flakeAt.setPosition(f[i * 3] + Math.sin(t * 0.8 + i) * 0.4, ((f[i * 3 + 1] - t * (0.8 + (i % 7) * 0.07)) % 18 + 18) % 18, f[i * 3 + 2])); flakes.instanceMatrix.needsUpdate = true; }
     if (animateFestival) animateFestival(t);
     for (const h of spinners) h.rotation.z = t * 0.85;
     for (const m of mists) m.sp.position.x = m.x + Math.sin(t * 0.02 + m.i * 1.7) * 4;

@@ -4,10 +4,12 @@
 import * as THREE from 'three/webgpu';
 import { createEngine } from './engine/pipeline.js';
 import { createDaylight, localHour } from './engine/daylight.js';
+import { season } from './engine/season.js';
 import { pbr } from './engine/textures.js';
 
 const P = new URLSearchParams(location.search);
 const num = (k, d) => (P.has(k) ? Number(P.get(k)) : d);
+if (P.has('winter')) season.winter = true;
 const engine = await createEngine({ trackTimestamp: P.has('gpu') });
 const course = P.has('course') ? (await import('./world/course.js')).createCourse({ trackScale: num('course', 1), raceType: P.has('lake') ? 'lake' : 'mobu', renderer: engine.renderer, hour: num('time', localHour()) }) : null;
 const scene = course ? course.scene : new THREE.Scene();
@@ -15,7 +17,7 @@ const camera = new THREE.PerspectiveCamera(num('fov', 35), innerWidth / innerHei
 const day = course ? course.day : createDaylight(scene, engine.renderer);
 if (!course) day.setHour(num('time', localHour()));
 if (!course && !P.has('nofloor')) {
-  const g = pbr(P.get('floor') || 'grass');
+  const g = pbr(P.get('floor') || (season.winter ? 'snow' : 'grass'));
   const geo = new THREE.PlaneGeometry(400, 400); geo.attributes.uv.array.forEach((v, i, a) => { a[i] = v * 130; });
   const floor = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: g.map, normalMap: g.normalMap, roughness: 0.95 }));
   floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
