@@ -11,14 +11,17 @@ parts, and is kept for its measurements. What ships now:
   `public/assets/models/mobu.glb`: averaged with its mirror image, smoothed, evenly re-meshed
   at two levels of detail, with the clothed silhouette measured alongside. Landmarks are in
   `public/js/mobu-landmarks.js`; re-bake after changing them. The source is git-ignored.
-- **Body**: about 14,500 baked vertices (4,100 from 20 racers), skinned to 13 bones. Colours
+- **Body**: about 21,900 baked vertices (4,100 from 20 racers), skinned to 13 bones. Colours
   come from the palette by region; legs and feet are modelled as plain ovals in the bake script.
   The edge of the lips is one smooth curve fitted to the fold around them (`lipReach`): it sets
   the colour, the crease and how far the face moves. Left and right match exactly, and `animate(…, { still:
   true })` holds him square to the front for the studio's reference pose.
-- **Mouth**: the sculpted smile groove is cut open and lined, with a tongue behind it. Eight
-  relative shapes: `smile`, `open`, `pucker`, `frown`, `smirkL`, `smirkR`, `grit`, `puff`, plus
-  `brow` and `cheek`. Lips measure 2.13, 1.23 × the head. Still soft lips, never a bill.
+- **Mouth**: the sculpted smile groove is cut open and lined, with a tongue behind it. Twelve
+  relative shapes: `smile`, `open`, `pucker`, `frown`, `smirkL`, `smirkR`, `grit`, `puff`, `worry`,
+  `laugh`, `joy`, `gasp`, plus `brow` and `cheek`. `frown` and the last four are whole mouths
+  (`SCULPTS` in `mobu-model.js`): the lips are warped as rings around the smile line, so corners
+  stay round. Use one at a time rather than stacking `smile` + `open`. The bake gives the lips
+  four times the triangles close up and fairs them, so the vinyl shows no ripples. Lips measure 2.13, 1.23 × the head. Still soft lips, never a bill.
 - **Eyes**: the painted bumps are smoothed away; one live mesh with `happy`, `wide`,
   `squint`, `blinkL`, `blinkR` sits in their place.
 - **Expressions** (`EXPRESSIONS` in `mobu.js`): calm, grin, delighted, laugh, determined,

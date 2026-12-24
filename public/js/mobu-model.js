@@ -163,22 +163,59 @@ function bodyWeights(x, y, z, lip) {
 }
 
 // ---------------------------------------------------------------- expression
-export const MOUTH_MORPHS = ['smile', 'open', 'pucker', 'frown', 'smirkL', 'smirkR', 'grit', 'puff'];
+export const MOUTH_MORPHS = ['smile', 'open', 'pucker', 'frown', 'smirkL', 'smirkR', 'grit', 'puff', 'worry', 'laugh', 'joy', 'gasp'];
 export const SKIN_MORPHS = ['brow', 'cheek'];
 export const FACE_MORPHS = [...MOUTH_MORPHS, ...SKIN_MORPHS];
+/** Whole mouths, each sculpted as one shape so its shading is exact. Lips are described
+ *  as rings around the smile line; every sculpt says what those rings become. The hole
+ *  reaches `a` sideways, `up` and `down`, the lips are `side` and `fat` thick around it, and
+ *  the mouth line runs through y with a `bend` (> 0 smiles) that levels out at the cheeks.
+ *  `over` and `under` fill each lip out from an ellipse (0) towards a rounded box. */
+const SCULPTS = {
+  frown: { a: 0.56, up: 0, down: 0, side: 0.36, fat: 0.40, y: 2.36, bend: -0.72, level: 1, over: 0.2, under: 0.5, z: 0.03 },
+  worry: { a: 0.46, up: 0.07, down: 0.09, side: 0.42, fat: 0.38, y: 2.30, bend: -0.50, level: 1, over: 0.3, under: 0.5, z: 0.04 },
+  laugh: { a: 0.68, up: 0.12, down: 0.48, side: 0.36, fat: 0.36, y: 2.22, bend: 0.44, level: 0.9, over: 0.35, under: 0.5, z: 0 },
+  joy: { a: 0.60, up: 0.10, down: 0.33, side: 0.38, fat: 0.37, y: 2.23, bend: 0.48, level: 0.9, over: 0.35, under: 0.5, z: 0 },
+  gasp: { a: 0.40, up: 0.26, down: 0.36, side: 0.42, fat: 0.36, y: 2.14, bend: 0.03, level: 0, over: 0, under: 0.05, z: 0.06 },
+};
+/** Elliptic coordinates about a closed smile that ends at x = ±c: how far out (0 on the line), and which way. */
+function ringOf(c, x, y) {
+  const ax = Math.abs(x), h = y - smileLine(ax), d = ax * ax + h * h - c * c;
+  const out = Math.sqrt(Math.max(0, d + Math.hypot(d, 2 * c * h)) / 2) / c, cos = Math.min(1, ax / (c * Math.hypot(1, out)));
+  return { out, cos, sin: Math.sqrt(1 - cos * cos) * Math.sign(h), h };
+}
+/** How far out the resting lips reach in each direction: a smooth fit to their outline. */
+function outlineOf(c) {
+  const N = 40, TERMS = 12, far = new Array(N + 1).fill(0), P = SOURCE.levels[0].position;
+  for (let i = 0; i < P.length; i += 3) if (lipness(P[i], P[i + 1], P[i + 2]) > 0) {
+    const { out, cos, sin } = ringOf(c, P[i], P[i + 1]), k = Math.round((Math.atan2(sin, cos) / Math.PI + 0.5) * N); far[k] = Math.max(far[k], out);
+  }
+  for (let k = 1; k < N; k++) if (!far[k]) far[k] = (far[k - 1] + far[k + 1]) / 2;
+  const terms = Array.from({ length: TERMS }, (_, q) => far.reduce((s, v, k) => s + v * Math.cos(q * k / N * Math.PI) * (k % N ? 1 : 0.5), 0) * (q ? 2 : 1) / N);
+  return (cos, sin) => { const w = Math.atan2(sin, cos) + Math.PI / 2; return terms.reduce((s, v, q) => s + v * Math.cos(q * w), 0); };
+}
+function sculpt({ a, up, down, side, fat, y: mid, bend, level, over, under, z }, x, y, half, { c, outline, filled }) {
+  const ax = Math.abs(x), ring = ringOf(c, x, y), { cos, h } = ring, sin = Math.abs(h) < 1e-6 ? Math.sqrt(1 - cos * cos) * half : ring.sin;
+  const far = ring.out / outline(cos, sin), t = far < 0.88 ? far : 0.88 + 0.12 * Math.tanh((far - 0.88) / 0.12), X = cos * (a + side * t);
+  const full = sin > 0 ? over : under, tall = sin * (1 + full) / Math.sqrt(1 + full * (2 + full) * sin * sin) * ((sin > 0 ? up : down) + fat * t);
+  const open = Math.min(1, (up + down) / 0.3);
+  const roll = 0.16 * Math.max(0, 1 - t / 0.36) ** 2;
+  const chin = 0.12 * Math.max(0, -sin) * t * smoothstep(t, 0.3, 1); // the lower lip hangs clear of the chest
+  return [Math.sign(x) * (X - ax), mid + bend * X * X / (1 + level * X * X) + tall - y, z + chin + (filled - roll) * open];
+}
 /** Where a face point goes at full strength. `half`: +1 upper lip, −1 lower lip. */
-function shape(name, [x, y, z], normal, lip, half) {
+function shape(name, [x, y, z], normal, lip, half, hold = lip, ring = null) {
   const ax = Math.abs(x), u = Math.min(1.25, ax / 0.95), side = Math.sign(x);
   const part = Math.max(0, 1 - (ax / CORNER) ** 2) ** 0.85;
   // Lips are fat: the crease travels the whole gap, the outer edge gives a little.
   const away = Math.abs(y - smileLine(x)), follow = lerp(1, half > 0 ? 0.45 : 0.72, smoothstep(away, 0.05, 0.5));
   const gape = (up, down) => (half > 0 ? up : -down) * part * follow * lip;
+  if (SCULPTS[name]) return sculpt(SCULPTS[name], x, y, half, ring).map((v) => v * hold);
   const o = [0, 0, 0];
   switch (name) {
     case 'smile': o[0] = 0.075 * x; o[1] = 0.17 * u * u - 0.035; o[2] = -0.05 * u; break;
     case 'open': o[1] = gape(0.13, 0.42) / (lip || 1); o[0] = -0.05 * x; o[2] = half < 0 ? -0.09 * part : 0; break;
     case 'pucker': o[0] = -0.30 * x; o[1] = -0.16 * u * u + gape(0.03, 0.07); o[2] = 0.17 * (1 - 0.5 * u); break;
-    case 'frown': o[0] = -0.10 * x; o[1] = 0.13 - 0.64 * u ** 1.8; o[2] = 0.03 - 0.05 * u; break;
     case 'smirkL': case 'smirkR': {
       const on = name === 'smirkL' ? -1 : 1, s = smoothstep(side * on * ax, -0.15, 0.7);
       o[1] = 0.20 * u * s - 0.10 * u * (1 - s); o[0] = 0.07 * on * s * u; break;
@@ -210,8 +247,22 @@ export function mobuModel(lod = 0) {
   const { position, index: triangles } = SOURCE.levels[lod], P = [];
   for (let i = 0; i < position.length; i += 3) P.push([position[i], position[i + 1], position[i + 2]]);
   const front = (p) => p[2] > 0.75 && Math.abs(p[0]) < CORNER + 0.1 && lipness(...p) > 0;
-  const index = score(P, [...triangles], (p) => p[1] - smileLine(p[0]), front, lod ? 0.03 : 0.016);
+  const index = score(P, [...triangles], (p) => p[1] - smileLine(p[0]), front, lod ? 0.03 : 0.003);
   const onLine = (p) => front(p) && Math.abs(p[1] - smileLine(p[0])) < 1e-5;
+
+  // The smile groove is cut for closed lips. Open ones roll in evenly all the way round
+  // instead (see `sculpt`), starting from a membrane stretched over the groove.
+  const nextTo = P.map(() => new Set());
+  for (let i = 0; i < index.length; i += 3) for (let k = 0; k < 3; k++) { const a = index[i + k], b = index[i + (k + 1) % 3]; nextTo[a].add(b); nextTo[b].add(a); }
+  const window = P.map(([x, y, z]) => (z < 0.2 ? 0 : (1 - smoothstep(Math.abs(y - smileLine(x)), 0.14, 0.26)) * (1 - smoothstep(Math.abs(x), CORNER + 0.12, CORNER + 0.26))));
+  const grooved = P.flatMap((_, i) => (window[i] > 0 ? [i] : [])), over = P.map((p) => [...p]);
+  for (let n = 0; n < (lod ? 60 : 240); n++) {
+    const next = grooved.map((i) => over[i].map((v, k) => { let s = 0; for (const j of nextTo[i]) s += over[j][k]; return lerp(v, lerp(P[i][k], s / nextTo[i].size, window[i]), 0.8); }));
+    grooved.forEach((i, m) => { over[i] = next[m]; });
+  }
+  // The cut ends at the first point past CORNER: sculpt around that, or it sticks out as a spike.
+  const c = P.reduce((m, p) => (onLine(p) && Math.abs(p[0]) >= CORNER ? Math.min(m, Math.abs(p[0])) : m), CORNER + 0.1), outline = outlineOf(c);
+  const rings = P.map((p, i) => ({ c, outline, filled: Math.max(0, over[i][2] - p[2]) }));
 
   // --- open the smile: the lower lip gets its own copy of the cut edge
   const stand = P.map((p) => lipness(...p));
@@ -231,7 +282,7 @@ export function mobuModel(lod = 0) {
     for (let k = 0; k < 3; k++) if ((cut[k] || cut[(k + 1) % 3]) && sides.get(edge(t[k], t[(k + 1) % 3])) === 3) rims.push([i + k, i + (k + 1) % 3]);
     if (lower) for (let k = 0; k < 3; k++) if (cut[k]) {
       const j = t[k];
-      if (!twin.has(j)) { twin.set(j, P.length); P.push([...P[j]]); lip.push(lip[j]); stand.push(stand[j]); half.push(-1); weld.push(j); }
+      if (!twin.has(j)) { twin.set(j, P.length); P.push([...P[j]]); lip.push(lip[j]); stand.push(stand[j]); rings.push(rings[j]); half.push(-1); weld.push(j); }
       index[i + k] = twin.get(j);
     }
   }
@@ -270,18 +321,37 @@ export function mobuModel(lod = 0) {
   tongue.dispose();
 
   // --- weights and expression shapes
-  const N = normalsOf(P, index, weld);
+  // Lips are the glossiest, most stretched part of him: even out their shading.
+  const beside = P.map(() => new Set()), soft = P.flatMap((_, i) => (i < skinCount && stand[i] > -0.3 ? [i] : []));
+  for (let i = 0; i < skinIndexCount; i += 3) for (let k = 0; k < 3; k++) { const a = index[i + k], b = index[i + (k + 1) % 3]; beside[a].add(b); beside[b].add(a); }
+  const closed = beside.slice(); // with the lips shut, both sides of the cut count
+  for (const [a, b] of twin) closed[a] = closed[b] = new Set([...beside[a], ...beside[b]]);
+  const shading = (Q, joined) => {
+    const n = normalsOf(Q, index, joined);
+    for (let round = 0; round < (lod ? 1 : 3); round++) {
+      const next = soft.map((i) => {
+        const s = n[i].map((v) => v * 2), all = (joined ? closed : beside)[i];
+        for (const j of all) for (let k = 0; k < 3; k++) s[k] += n[j][k] * 2 / all.size;
+        const l = Math.hypot(...s) || 1; return s.map((v) => v / l);
+      });
+      soft.forEach((i, m) => { n[i] = next[m]; });
+    }
+    return n;
+  };
+  const N = shading(P, weld);
   const moves = FACE_MORPHS.map((name) => P.map((p, i) => {
     if (i >= tongueStart) { // rises and spreads as the jaw drops
-      if (name !== 'open') return name === 'pucker' ? [0, -0.05, 0] : [0, 0, 0];
+      const mouth = name === 'open' ? { a: 0.62, y: smileLine(0), down: 0.42 } : SCULPTS[name];
+      if (!(mouth?.down > 0.2)) return name === 'pucker' ? [0, -0.05, 0] : [0, 0, 0];
       const [x, y, z] = ball[i - tongueStart], groove = -0.03 * Math.exp(-((x / 0.16) ** 2)) * Math.max(0, y);
-      return [x * 0.31 - p[0], 1.945 + y * 0.12 + groove - p[1], 0.92 + z * 0.24 - p[2]];
+      const big = Math.min(1, mouth.down / 0.4);
+      return [x * 0.5 * mouth.a * big - p[0], mouth.y - mouth.down + 0.15 * big + (y * 0.12 + groove) * big - p[1], 0.92 + z * 0.24 * big - p[2]];
     }
-    if (i < skinCount) return shape(name, p, N[i], lip[i], half[i]);
+    if (i < skinCount) return shape(name, p, N[i], lip[i], half[i], smoothstep(stand[i], -0.16, 0.0), rings[i]); // sculpts carry the whole lip, edge included
     let h = i, s = 1; while (h >= skinCount) { s *= share[h]; h = home[h]; }
-    const m = shape(name, P[h], N[h], lip[h], half[h]);
+    const m = shape(name, P[h], N[h], lip[h], half[h], 1, rings[h]);
     if (share[i]) return [m[0], m[1] * s, m[2]];
-    const rest = shape(name, P[h], N[h], lip[h], 1), other = shape(name, P[h], N[h], lip[h], -1); // the throat stays midway
+    const rest = shape(name, P[h], N[h], lip[h], 1, 1, rings[h]), other = shape(name, P[h], N[h], lip[h], -1, 1, rings[h]); // the throat stays midway
     return [m[0] * 0.8, (rest[1] + other[1]) / 2, 0];
   }));
   const moved = P.map((_, i) => moves.some((m) => Math.abs(m[i][0]) + Math.abs(m[i][1]) + Math.abs(m[i][2]) > 1e-4));
@@ -295,7 +365,7 @@ export function mobuModel(lod = 0) {
     g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(si, 4));
     g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(sw, 4));
     g.setAttribute('lip', new THREE.Float32BufferAttribute(used.map((i) => (i >= skinCount ? 1 : stand[i])), 1));
-    g.setAttribute('seam', new THREE.Float32BufferAttribute(used.map((i) => (i >= skinCount ? 1 : Math.abs(P[i][1] - smileLine(P[i][0])) + 0.3 * smoothstep(Math.abs(P[i][0]), CORNER - 0.05, CORNER + 0.12))), 1));
+    g.setAttribute('seam', new THREE.Float32BufferAttribute(used.map((i) => (i >= skinCount ? 1 : Math.abs(P[i][1] - smileLine(P[i][0])) + 0.3 * smoothstep(Math.abs(P[i][0]), CORNER + 0.02, CORNER + 0.16))), 1));
     g.setAttribute('paint', new THREE.Float32BufferAttribute(used.flatMap((i) => paint[i]), 4));
     g.computeBoundingBox(); g.computeBoundingSphere();
     return g;
@@ -306,7 +376,7 @@ export function mobuModel(lod = 0) {
   face.morphAttributes.position = moves.map((m, k) => named(cut.used.flatMap((i) => m[i]), FACE_MORPHS[k]));
   face.morphAttributes.normal = moves.map((m, k) => { // shading follows the folds
     const Q = P.map((p, i) => [p[0] + m[i][0], p[1] + m[i][1], p[2] + m[i][2]]);
-    const n = normalsOf(Q, index, FACE_MORPHS[k] === 'open' ? null : weld);
+    const n = shading(Q, FACE_MORPHS[k] === 'open' || SCULPTS[FACE_MORPHS[k]]?.down ? null : weld);
     return named(cut.used.flatMap((i) => [n[i][0] - N[i][0], n[i][1] - N[i][1], n[i][2] - N[i][2]]), FACE_MORPHS[k]);
   });
 

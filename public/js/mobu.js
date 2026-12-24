@@ -66,8 +66,11 @@ function mobuMaterials() {
   const colour = mix(albedo, lipColor, isLip);
   skin.colorNode = vec4(colour, 1);
   skin.roughnessNode = mix(float(0.44).add(mx_noise_float(p.mul(26)).mul(0.045)).add(grime.mul(0.4)), 0.46, isLip);
-  skin.clearcoat = 0.12; skin.clearcoatRoughness = 0.38;
-  skin.specularIntensityNode = float(0.75).mul(float(1).sub(smoothstep(0.985, 1, paint.a).mul(isLip)));
+  // The inside of the mouth is matte, or its walls catch grey glints; the tongue (0.98) stays wet.
+  const wet = smoothstep(0.970, 0.976, paint.a).mul(smoothstep(0.99, 0.984, paint.a));
+  const gloss = float(1).sub(smoothstep(0.01, 0.08, paint.a).mul(float(1).sub(wet)).mul(isLip)).mul(mix(1, smoothstep(0.0, 0.22, attribute('seam', 'float')), isLip));
+  skin.clearcoatNode = gloss.mul(0.12); skin.clearcoatRoughness = 0.38;
+  skin.specularIntensityNode = gloss.mul(0.75);
   skin.emissiveNode = mix(translucency(albedo, 0.42), translucency(lipColor, 0.24, [1.0, 0.95, 0.7]), isLip);
 
   const eyes = new MeshPhysicalNodeMaterial({ roughness: 0.16, clearcoat: 1, clearcoatRoughness: 0.05 });
@@ -265,13 +268,13 @@ function boneBoxes(geometries, worn, boxes = new Map()) {
 export const EXPRESSIONS = {
   calm: { smile: 0.10 },
   grin: { smile: 0.85, cheek: 0.7, squint: 0.15 },
-  delighted: { smile: 0.9, open: 0.75, cheek: 1, happy: 1 },
-  laugh: { smile: 0.75, open: 1, cheek: 1, happy: 1, puff: 0.1 },
+  delighted: { joy: 1, cheek: 1, happy: 1 },
+  laugh: { laugh: 1, cheek: 1, happy: 1 },
   determined: { smile: 0.1, grit: 0.7, brow: 1, squint: 0.35 },
   strain: { grit: 1, brow: 0.9, squint: 0.75, puff: 0.35, frown: 0.25 },
   pant: { open: 0.62, smile: 0.25, cheek: 0.2 },
-  worried: { frown: 0.85, wide: 0.55, open: 0.12 },
-  shocked: { pucker: 0.4, open: 0.95, wide: 1 },
+  worried: { worry: 1, wide: 0.55 },
+  shocked: { gasp: 1, wide: 1 },
   smirk: { smirkR: 1, smile: 0.35, brow: 0.35, squint: 0.3 },
   whistle: { pucker: 1, cheek: 0.2 },
   puffed: { puff: 1, pucker: 0.35, squint: 0.3 },
@@ -441,7 +444,8 @@ export function createMobu(opts = {}) {
       const glance = Math.floor((t + seed * 5) / 1.9), g = Math.sin(glance * 91.7 + seed * 13);
       goal.lookX += Math.abs(g) > 0.45 ? g * 0.30 : 0; goal.lookY += Math.sin(glance * 37.3 + seed) * 0.05;
     }
-    if (smile > 0) { goal.smile = Math.max(goal.smile, smile); goal.cheek = Math.max(goal.cheek, smile * 0.7); }
+    // A laugh is a whole mouth of its own: a smile on top would stretch it out of shape.
+    if (smile > 0) { goal.smile = Math.max(goal.smile, smile * (1 - clamp(goal.laugh + goal.joy + goal.gasp, 0, 1))); goal.cheek = Math.max(goal.cheek, smile * 0.7); }
     // Blinks: quick, seeded, sometimes doubled; never while the eyes are arches.
     const period = 3.4 + (seed % 1) * 1.6, b = (((t + seed * 2.3) % period) + period) % period;
     const blink = motion.still ? 0 : Math.max(b < 0.16 ? Math.sin(b / 0.16 * Math.PI) : 0, roll01 > 0.6 && b > 0.24 && b < 0.38 ? Math.sin((b - 0.24) / 0.14 * Math.PI) : 0);

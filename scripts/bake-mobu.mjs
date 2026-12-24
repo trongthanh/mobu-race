@@ -146,7 +146,7 @@ function dressed(x, y, z) {
     const near = Math.exp(-((lipReach(lipEdge, x, y, z) / 0.11) ** 2)); d = lerp(d, sample(broad, x, y, z), near * 0.9) + 0.03 * near;
   }
   const heavy = Math.max(groove, nape * 0.8); if (heavy > 0) d = lerp(d, sample(broad, x, y, z) - 0.012, heavy);
-  if (mouth > 0) d += mouth * (0.08 * Math.exp(-((off / 0.055) ** 2)) + 0.03 * Math.exp(-((off / 0.15) ** 2)));
+  if (mouth > 0) d += mouth * (0.07 * Math.exp(-((off / 0.085) ** 2)) + 0.03 * Math.exp(-((off / 0.15) ** 2)));
   return d;
 }
 /** Mobu without his shorts: the trunk tapers in, and two plain legs carry on up. */
@@ -209,6 +209,50 @@ function mesh(cell) { // surface nets on a grid that is symmetric about x = 0
   return { pos: merged, index: kept };
 }
 
+// ---------------------------------------------------------------- smooth lips
+// The lips stretch further than anything else on him, and their crease is about as
+// narrow as a grid cell. Close up they get four triangles for one, then every level is
+// faired: ripples between neighbouring points go, the shape stays.
+const onSmile = (p) => p[2] > 0.75 && Math.abs(p[0]) < CORNER + 0.09 && Math.abs(p[1] - smileLine(p[0])) < 1e-6;
+const reachOf = (p) => (p[2] < 0 || p[1] < 1.4 ? -1 : lipReach(lipEdge, ...p));
+function refine({ pos, index }) {
+  const reach = pos.map(reachOf), middle = new Map(), out = [], edge = (a, b) => (a < b ? a * 1e5 + b : b * 1e5 + a);
+  const split = (a, b) => {
+    const e = edge(a, b); if (middle.has(e)) return;
+    const p = pos[a].map((v, k) => (v + pos[b][k]) / 2);
+    if (onSmile(pos[a]) && onSmile(pos[b])) p[1] = smileLine(p[0]);
+    middle.set(e, pos.length); pos.push(p);
+  };
+  for (let i = 0; i < index.length; i += 3) { const t = index.slice(i, i + 3); if (t.some((j) => reach[j] > -0.04)) for (let k = 0; k < 3; k++) split(t[k], t[(k + 1) % 3]); }
+  for (let i = 0; i < index.length; i += 3) {
+    const t = index.slice(i, i + 3), m = t.map((a, k) => middle.get(edge(a, t[(k + 1) % 3]))), n = m.filter((v) => v !== undefined).length;
+    if (n === 0) out.push(...t);
+    else if (n === 3) out.push(t[0], m[0], m[2], t[1], m[1], m[0], t[2], m[2], m[1], ...m);
+    else { // on the border: fan out from a split edge
+      const k = n === 1 ? m.findIndex((v) => v !== undefined) : (m.findIndex((v) => v === undefined) + 1) % 3, [a, b, c] = [t[k], t[(k + 1) % 3], t[(k + 2) % 3]], [ab, bc] = [m[k], m[(k + 1) % 3]];
+      if (n === 1) out.push(a, ab, c, ab, b, c); else out.push(ab, b, bc, a, ab, bc, a, bc, c);
+    }
+  }
+  return { pos, index: out };
+}
+function fair({ pos, index }, rounds) {
+  const around = pos.map(() => new Set()), free = pos.map((p) => smoothstep(reachOf(p), -0.16, -0.04));
+  for (let i = 0; i < index.length; i += 3) for (let k = 0; k < 3; k++) { const a = index[i + k], b = index[i + (k + 1) % 3]; around[a].add(b); around[b].add(a); }
+  const name = ([x, y, z]) => [x, y, z].map((v) => Math.round(v * 1e4) + 0).join(), named = new Map(pos.map((p, i) => [name(p), i]));
+  const mirror = pos.map((p, i) => named.get(name([-p[0], p[1], p[2]])) ?? i);
+  const line = pos.map(onSmile), list = pos.flatMap((_, i) => (free[i] > 0 ? [i] : []));
+  for (let n = 0; n < rounds * 2; n++) { // in, then slightly further out: no shrinking
+    const step = n % 2 ? -0.52 : 0.5, next = list.map((i) => {
+      const s = [0, 0, 0]; for (const j of around[i]) for (let k = 0; k < 3; k++) s[k] += pos[j][k];
+      return pos[i].map((v, k) => (line[i] && k < 2 ? v : v + (s[k] / around[i].size - v) * step * free[i]));
+    });
+    list.forEach((i, m) => { pos[i] = next[m]; });
+  }
+  const even = list.map((i) => { const [p, q] = [pos[i], pos[mirror[i]]]; return mirror[i] === i ? p : [(p[0] - q[0]) / 2, (p[1] + q[1]) / 2, (p[2] + q[2]) / 2]; });
+  list.forEach((i, m) => { pos[i] = even[m]; }); // the middle quads have one diagonal each: undo their pull
+  return { pos, index };
+}
+
 // ---------------------------------------------------------------- silhouette
 const Y0 = 0.2, DY = 0.06, ROWS = 56, HALF = 24;
 /** Outermost skin or cloth along a ray from the body axis (the shorts are hollow). */
@@ -240,7 +284,7 @@ for (let n = 0; n < 3; n++) rows = rows.map((row, r) => row.map((v, k) => (v * 4
 const chunks = [], views = [], accessors = [], meshes = []; let offset = 0;
 const put = (array, extra) => { const b = Buffer.from(array.buffer), pad = Buffer.alloc((4 - b.length % 4) % 4); views.push({ buffer: 0, byteOffset: offset, byteLength: b.length }); chunks.push(b, pad); offset += b.length + pad.length; accessors.push({ bufferView: views.length - 1, ...extra }); return accessors.length - 1; };
 for (const [name, cell] of [['Mobu', 0.05], ['Mobu, light', 0.094]]) {
-  const { pos, index } = mesh(cell), bound = (f) => [0, 1, 2].map((k) => Math.fround(pos.reduce((m, p) => f(m, p[k]), pos[0][k])));
+  const { pos, index } = cell < 0.06 ? fair(refine(mesh(cell)), 40) : fair(mesh(cell), 4), bound = (f) => [0, 1, 2].map((k) => Math.fround(pos.reduce((m, p) => f(m, p[k]), pos[0][k])));
   if (pos.length > 65535) throw new Error('too many vertices for short indices');
   meshes.push({ name, primitives: [{
     attributes: { POSITION: put(new Float32Array(pos.flat()), { componentType: 5126, count: pos.length, type: 'VEC3', min: bound(Math.min), max: bound(Math.max) }) },

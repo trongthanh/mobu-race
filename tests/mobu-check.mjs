@@ -111,6 +111,18 @@ function main() {
   assert.ok(!skin.geometry.morphAttributes.position, 'the body carries no face shapes');
   assert.ok(smileLine(0.7) > smileLine(0), 'the resting separator already smiles');
 
+  // Sculpted open mouths have round corners: next to the corner the hole is already well open.
+  {
+    const q = lips.geometry.attributes.position, m = lips.geometry.morphAttributes.position, rim = [];
+    for (let i = 0; i < q.count; i++) if (q.getZ(i) > 0.75 && Math.abs(q.getY(i) - smileLine(q.getX(i))) < 1e-5) rim.push(i);
+    for (const name of ['laugh', 'joy', 'gasp']) {
+      const d = m[FACE_MORPHS.indexOf(name)], at = rim.map((i) => [q.getX(i) + d.getX(i), q.getY(i) + d.getY(i)]);
+      const gap = (lo, hi) => { const ys = at.filter(([x]) => x >= lo && x <= hi).map(([, y]) => y); return Math.max(...ys) - Math.min(...ys); };
+      const wide = Math.max(...at.filter((_, k) => Math.abs(q.getX(rim[k])) < 0.76).map(([x]) => x));
+      assert.ok(gap(wide * 0.85, wide) > 0.4 * gap(-0.06, 0.06), `${name}: the corners of the mouth are round, not pinched`);
+    }
+  }
+
   // Expressions settle, differ from one another, and never leave bounds.
   const settle = (m, from = 0) => { for (let i = 0; i <= 90; i++) m.animate(from + i / 30, 0); };
   const faces = new Set();
@@ -165,7 +177,8 @@ function main() {
     assert.ok(lowestSkin(rig) >= 0.049, `celebrate keeps the rig above the ground at t=${t}`);
   }
   settle(mobu, 6);
-  assert.ok(lips.morphTargetInfluences[smile] >= 0.5, 'winner smiles');
+  const laughing = ['smile', 'laugh', 'joy'].reduce((s, k) => s + lips.morphTargetInfluences[MOUTH_MORPHS.indexOf(k)], 0);
+  assert.ok(laughing >= 0.5, 'winner smiles');
   assert.ok(rig.parts.eyes.morphTargetInfluences[0] > 0.5, 'winner has happy eyes');
   mobu.setCelebrating(false);
   settle(mobu, 10);
