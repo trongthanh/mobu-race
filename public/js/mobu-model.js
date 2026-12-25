@@ -9,6 +9,7 @@
 //     how to cut clothes to THIS body.
 import * as THREE from 'three';
 import { MOBU_PALETTE } from './rig.js';
+import { inSlices } from './engine/slices.js';
 import { HEAD, EYES, ARM, SHOULDER, WAIST, HEM, CORNER, smileLine, armWeight, lipReach } from './mobu-landmarks.js';
 
 export { HEAD, EYES, ARM, smileLine };
@@ -240,10 +241,23 @@ function shape(name, [x, y, z], normal, lip, half, hold = lip, ring = null) {
 }
 
 // ---------------------------------------------------------------- build
-const built = new Map();
+const built = new Map(), building = new Map();
 /** { body, face, shorts, tufts }: shared geometry. lod 0 = hero, 1 = large fields. */
 export function mobuModel(lod = 0) {
-  if (built.has(lod)) return built.get(lod);
+  const steps = work(lod);
+  while (!built.has(lod)) steps.next();
+  return built.get(lod);
+}
+/** The same model, built in short turns. Asking for it meanwhile just finishes the job. */
+export async function prepareMobuModel(lod = 0) {
+  if (!built.has(lod)) await inSlices(work(lod));
+  return mobuModel(lod);
+}
+function work(lod) {
+  if (!building.has(lod)) building.set(lod, build(lod));
+  return building.get(lod);
+}
+function* build(lod) {
   const { position, index: triangles } = SOURCE.levels[lod], P = [];
   for (let i = 0; i < position.length; i += 3) P.push([position[i], position[i + 1], position[i + 2]]);
   const front = (p) => p[2] > 0.75 && Math.abs(p[0]) < CORNER + 0.1 && lipness(...p) > 0;
@@ -255,15 +269,21 @@ export function mobuModel(lod = 0) {
   const nextTo = P.map(() => new Set());
   for (let i = 0; i < index.length; i += 3) for (let k = 0; k < 3; k++) { const a = index[i + k], b = index[i + (k + 1) % 3]; nextTo[a].add(b); nextTo[b].add(a); }
   const window = P.map(([x, y, z]) => (z < 0.2 ? 0 : (1 - smoothstep(Math.abs(y - smileLine(x)), 0.14, 0.26)) * (1 - smoothstep(Math.abs(x), CORNER + 0.12, CORNER + 0.26))));
-  const grooved = P.flatMap((_, i) => (window[i] > 0 ? [i] : [])), over = P.map((p) => [...p]);
+  const grooved = P.flatMap((_, i) => (window[i] > 0 ? [i] : [])), over = P.map((p) => [...p]), around = grooved.map((i) => [...nextTo[i]]);
   for (let n = 0; n < (lod ? 60 : 240); n++) {
-    const next = grooved.map((i) => over[i].map((v, k) => { let s = 0; for (const j of nextTo[i]) s += over[j][k]; return lerp(v, lerp(P[i][k], s / nextTo[i].size, window[i]), 0.8); }));
+    const next = grooved.map((i, m) => {
+      const near = around[m], p = P[i], o = over[i], w = window[i]; let x = 0, y = 0, z = 0;
+      for (let q = 0; q < near.length; q++) { const r = over[near[q]]; x += r[0]; y += r[1]; z += r[2]; }
+      return [lerp(o[0], lerp(p[0], x / near.length, w), 0.8), lerp(o[1], lerp(p[1], y / near.length, w), 0.8), lerp(o[2], lerp(p[2], z / near.length, w), 0.8)];
+    });
     grooved.forEach((i, m) => { over[i] = next[m]; });
+    if (n % 8 === 0) yield;
   }
   // The cut ends at the first point past CORNER: sculpt around that, or it sticks out as a spike.
   const c = P.reduce((m, p) => (onLine(p) && Math.abs(p[0]) >= CORNER ? Math.min(m, Math.abs(p[0])) : m), CORNER + 0.1), outline = outlineOf(c);
   const rings = P.map((p, i) => ({ c, outline, filled: Math.max(0, over[i][2] - p[2]) }));
 
+  yield;
   // --- open the smile: the lower lip gets its own copy of the cut edge
   const stand = P.map((p) => lipness(...p));
   const lip = stand.map((l, i) => lipWeight(l, P[i][1])), half = P.map((p) => Math.sign(p[1] - smileLine(p[0])) || 1);
@@ -292,6 +312,7 @@ export function mobuModel(lod = 0) {
   const paint = P.map((p, i) => [...lipsShade, 0]);
   const skinCount = P.length, skinIndexCount = index.length;
 
+  yield;
   // --- the inside of the mouth: both rims roll back to a shared dark throat
   const linings = new Map(), home = P.map((_, i) => i), share = P.map(() => 1);
   const lining = (i, depth) => {
@@ -322,24 +343,27 @@ export function mobuModel(lod = 0) {
 
   // --- weights and expression shapes
   // Lips are the glossiest, most stretched part of him: even out their shading.
+  yield;
   const beside = P.map(() => new Set()), soft = P.flatMap((_, i) => (i < skinCount && stand[i] > -0.3 ? [i] : []));
   for (let i = 0; i < skinIndexCount; i += 3) for (let k = 0; k < 3; k++) { const a = index[i + k], b = index[i + (k + 1) % 3]; beside[a].add(b); beside[b].add(a); }
   const closed = beside.slice(); // with the lips shut, both sides of the cut count
   for (const [a, b] of twin) closed[a] = closed[b] = new Set([...beside[a], ...beside[b]]);
+  const apart = soft.map((i) => [...beside[i]]), together = soft.map((i) => [...closed[i]]);
   const shading = (Q, joined) => {
     const n = normalsOf(Q, index, joined);
     for (let round = 0; round < (lod ? 1 : 3); round++) {
-      const next = soft.map((i) => {
-        const s = n[i].map((v) => v * 2), all = (joined ? closed : beside)[i];
-        for (const j of all) for (let k = 0; k < 3; k++) s[k] += n[j][k] * 2 / all.size;
-        const l = Math.hypot(...s) || 1; return s.map((v) => v / l);
+      const next = soft.map((i, m) => {
+        const all = (joined ? together : apart)[m], c = all.length; let x = n[i][0] * 2, y = n[i][1] * 2, z = n[i][2] * 2;
+        for (let q = 0; q < c; q++) { const r = n[all[q]]; x += r[0] * 2 / c; y += r[1] * 2 / c; z += r[2] * 2 / c; }
+        const l = Math.hypot(x, y, z) || 1; return [x / l, y / l, z / l];
       });
       soft.forEach((i, m) => { n[i] = next[m]; });
     }
     return n;
   };
   const N = shading(P, weld);
-  const moves = FACE_MORPHS.map((name) => P.map((p, i) => {
+  const moves = [];
+  for (const name of FACE_MORPHS) { yield; moves.push(P.map((p, i) => {
     if (i >= tongueStart) { // rises and spreads as the jaw drops
       const mouth = name === 'open' ? { a: 0.62, y: smileLine(0), down: 0.42 } : SCULPTS[name];
       if (!(mouth?.down > 0.2)) return name === 'pucker' ? [0, -0.05, 0] : [0, 0, 0];
@@ -353,7 +377,8 @@ export function mobuModel(lod = 0) {
     if (share[i]) return [m[0], m[1] * s, m[2]];
     const rest = shape(name, P[h], N[h], lip[h], 1, 1, rings[h]), other = shape(name, P[h], N[h], lip[h], -1, 1, rings[h]); // the throat stays midway
     return [m[0] * 0.8, (rest[1] + other[1]) / 2, 0];
-  }));
+  })); }
+  yield;
   const moved = P.map((_, i) => moves.some((m) => Math.abs(m[i][0]) + Math.abs(m[i][1]) + Math.abs(m[i][2]) > 1e-4));
   const faceIndex = [], bodyIndex = [];
   for (let i = 0; i < index.length; i += 3) {
@@ -370,18 +395,21 @@ export function mobuModel(lod = 0) {
     g.computeBoundingBox(); g.computeBoundingSphere();
     return g;
   };
+  yield;
   const body = dress(geometryOf(P, N, bodyIndex)), cut = geometryOf(P, N, faceIndex), face = dress(cut);
   face.morphTargetsRelative = true;
   const named = (list, name) => { const a = new THREE.Float32BufferAttribute(list, 3); a.name = name; return a; };
   face.morphAttributes.position = moves.map((m, k) => named(cut.used.flatMap((i) => m[i]), FACE_MORPHS[k]));
-  face.morphAttributes.normal = moves.map((m, k) => { // shading follows the folds
+  face.morphAttributes.normal = [];
+  for (const [k, m] of moves.entries()) { // shading follows the folds
+    yield;
     const Q = P.map((p, i) => [p[0] + m[i][0], p[1] + m[i][1], p[2] + m[i][2]]);
     const n = shading(Q, FACE_MORPHS[k] === 'open' || SCULPTS[FACE_MORPHS[k]]?.down ? null : weld);
-    return named(cut.used.flatMap((i) => [n[i][0] - N[i][0], n[i][1] - N[i][1], n[i][2] - N[i][2]]), FACE_MORPHS[k]);
-  });
+    face.morphAttributes.normal.push(named(cut.used.flatMap((i) => [n[i][0] - N[i][0], n[i][1] - N[i][1], n[i][2] - N[i][2]]), FACE_MORPHS[k]));
+  }
 
   const result = { body, face, shorts: shortsGeometry(lod), tufts: tuftGeometry(lod) };
-  built.set(lod, result);
+  building.delete(lod); built.set(lod, result);
   return result;
 }
 

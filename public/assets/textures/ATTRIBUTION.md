@@ -2,7 +2,8 @@
 
 PBR texture sets (`*_diff` colour, `*_nor` OpenGL normal, `*_arm` AO/roughness/metalness)
 come from [Poly Haven](https://polyhaven.com) under **CC0**. They are the 1k JPG
-versions, recompressed for the web.
+versions, recompressed for the web: WebP, except the `mud`, `grass` and `bark` normal maps,
+whose fine detail WebP would smear.
 
 | File prefix | Poly Haven asset |
 |---|---|

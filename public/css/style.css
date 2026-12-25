@@ -691,10 +691,32 @@ body.live-race #joinBtn { margin-top: 2px; }
   .cam-btn { padding: 6px 4px; font-size: 12px; }
 }
 
+/* ---------- Loading ---------- */
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* The join button is its own progress bar until the course is ready. */
+#joinBtn.loading { position: relative; overflow: hidden; cursor: progress; transform: none; filter: none; background-image: linear-gradient(#0003, #0003); }
+#joinBtn.loading span { position: relative; font-variant-numeric: tabular-nums; }
+#joinBtn.loading::before {
+  content: ''; position: absolute; inset: 0; background: #ffffff4d;
+  transform-origin: left; transform: scaleX(var(--loaded, 0)); transition: transform 0.25s ease-out;
+}
+#joinBtn.loading:not(.measured)::before { width: 35%; transform: translateX(-100%); animation: loading-sweep 1.4s ease-in-out infinite; }
+@keyframes loading-sweep { to { transform: translateX(290%); } }
+
+/* Sky over meadow while the scenery is on its way, then the real thing fades in. */
+body { background: linear-gradient(#a9cfe4, #d5e6d0 34%, #9cc779 44%, #6fae55) #87c46b; }
+body > canvas { opacity: 0; transition: opacity 0.7s ease-out; }
+body.course-ready > canvas { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  body > canvas, #joinBtn.loading::before { transition: none; }
+  #joinBtn.loading:not(.measured)::before { animation-duration: 4s; }
+}
+
 /* An optional festival skin: keep the familiar cream panels and chunky
    controls, with plum, lacquer-red and moon-gold accents. */
 #editionLink { color: #875124; font-size: 13px; text-align: center; }
-body.moon-race { background: #17243d; color: #583348; }
+body.moon-race { background: linear-gradient(#101a33, #2b3a5c 45%, #1f3331) #17243d; color: #583348; }
 .moon-race .panel { border-color: #9e7047; box-shadow: 0 6px 0 #211b3980, 0 12px 32px #080c2859; }
 .moon-race #join.overlay.panel { background: #fff4df; border-color: #bf9053; }
 .moon-race #logo { color: #743a55; }
@@ -706,7 +728,7 @@ body.moon-race { background: #17243d; color: #583348; }
 .moon-race #editionLink { color: #8f4557; }
 
 /* The winter skin: frosted panels, pine green and berry red. */
-body.winter-race { background: #cfdfec; color: #2f4356; }
+body.winter-race { background: linear-gradient(#b9d0e4, #e3edf4 42%, #f3f8fb) #cfdfec; color: #2f4356; }
 .winter-race .panel { background: #f6fafdf2; border-color: #9dbcd3; box-shadow: 0 6px 0 #5d7f9a66, 0 12px 32px #12304a40; }
 .winter-race #join.overlay.panel { background: #f8fbfd; border-color: #8fb3cd; }
 .winter-race #logo { color: #1f4f7d; }

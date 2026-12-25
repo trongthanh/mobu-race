@@ -51,12 +51,12 @@ export function createRaceAudio({ ice = false } = {}) {
 
   if (ambience) {
     ambience.loop = true;
-    ambience.preload = 'auto';
+    ambience.preload = 'none'; // see prime()
     ambience.volume = 0;
     for (const [name, size] of Object.entries(POOL_SIZES)) {
       effectPools[name] = Array.from({ length: size }, () => {
         const voice = new Audio(sources[name]);
-        voice.preload = 'auto';
+        voice.preload = 'none';
         voice.addEventListener('ended', () => activeEffects.delete(voice));
         return voice;
       });
@@ -105,6 +105,12 @@ export function createRaceAudio({ ice = false } = {}) {
     voice.playbackRate = rate;
     activeEffects.add(voice);
     voice.play().catch(() => activeEffects.delete(voice));
+  }
+
+  /** Fetch the sounds, once the scenery no longer needs the connection. */
+  function prime() {
+    if (!enabled || !supported || unlocked) return;
+    for (const voice of [ambience, ...Object.values(effectPools).flat()]) { voice.preload = 'auto'; voice.load(); }
   }
 
   function unlock() {
@@ -186,7 +192,7 @@ export function createRaceAudio({ ice = false } = {}) {
   return {
     get enabled() { return enabled; },
     get supported() { return supported; },
-    unlock,
+    unlock, prime,
     toggle() { return setEnabled(!enabled); },
     setEnabled,
     setPhase,

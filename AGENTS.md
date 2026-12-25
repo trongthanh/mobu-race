@@ -27,6 +27,10 @@ PLAN.md for the original brief.
 - `node tests/scenery-check.mjs` — track-facing house facades in both editions;
   Moon-only goat/coconut replacements, geometry and grounding across land/lake scales.
 
+- `node tests/loading-check.mjs` — the module preload list in `index.html` equals the import
+  graph, textures exist in the format the loader requests. After adding or removing a client
+  module run it with `--write`.
+
 ## Cloudflare deployment
 
 Production is Git-connected on Cloudflare: both the Pages site and the Worker/Durable
@@ -99,6 +103,16 @@ Cloudflare build triggered by Git.
 - `public/js/engine/` — WebGPU renderer: `pipeline.js` (quality tiers, SSGI/GTAO, temporal
   upscaling, governor), `daylight.js` (sun/moon/sky/exposure from the hour), `tsl.js`
   (shared shader helpers), `upscaler.js` (patched three.js TAAU), `bake.js`, `textures.js`.
+- **Loading**: the join button (inline script in `index.html`, `window.mobuLoading`) shows progress
+  and stays disabled until the course is built, compiled and drawn (end of `main.js`). Never
+  enable it earlier: joining while shaders compile freezes the browser. Long jobs are
+  generators run through `engine/slices.js` (`prepareMobuModel`, `prepareDuckBoats`,
+  `valley.prepare`); their synchronous twins finish whatever is outstanding.
+  `engine.render()` compiles pipelines asynchronously and three.js skips an object until its own
+  is ready, so one-off renders into a texture must stay outside it. `engine.warm(roots)`
+  introduces unseen scenery a few objects per frame; don't pass it racers or watchers, which
+  toggle their own parts. Textures are WebP except noisy normal maps (`JPEG` in `textures.js`)
+  and are cached for 30 days by `public/_headers`: rename a texture or sound to change it.
 - `public/js/world/` — the photoreal valley, with the dirt track and the lake as two layouts of
   one scene (`course.js`; water in `water.js`, quay and boats in `lakeside.js`). WebGPU
   only; `environment.js` still builds the Moon edition and the WebGL2 fallback. Both must

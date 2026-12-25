@@ -25,7 +25,7 @@
   <title>Mobu Race</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Reddit+Sans:wght@400;500;700;800;900&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Reddit+Sans:wght@400;500;700;800;900&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
   <link rel="stylesheet" href="/css/style.css" />
   <!-- One Three.js instance for everything: WebGPU renderer, TSL shaders, add-ons. -->
   <script type="importmap">
@@ -36,6 +36,61 @@
     "three/addons/": "/vendor/addons/"
   } }
   </script>
+  <!-- Ask for the code at once: found one import at a time, it would arrive one round trip at a time.
+       Textures wait their turn: they download while the course is being built. -->
+  <!-- modules: kept in step by tests/loading-check.mjs -->
+  <link rel="modulepreload" href="/js/main.js" />
+  <link rel="modulepreload" href="/vendor/three.webgpu.js" />
+  <link rel="modulepreload" href="/js/environment.js" />
+  <link rel="modulepreload" href="/js/world/course.js" />
+  <link rel="modulepreload" href="/js/mobu-model.js" />
+  <link rel="modulepreload" href="/js/engine/textures.js" />
+  <link rel="modulepreload" href="/js/engine/slices.js" />
+  <link rel="modulepreload" href="/js/engine/season.js" />
+  <link rel="modulepreload" href="/js/engine/pipeline.js" />
+  <link rel="modulepreload" href="/js/engine/daylight.js" />
+  <link rel="modulepreload" href="/js/engine/tsl.js" />
+  <link rel="modulepreload" href="/js/mobu.js" />
+  <link rel="modulepreload" href="/js/duck-boat.js" />
+  <link rel="modulepreload" href="/js/crowd.js" />
+  <link rel="modulepreload" href="/js/surface.js" />
+  <link rel="modulepreload" href="/js/costumes.js" />
+  <link rel="modulepreload" href="/js/confetti.js" />
+  <link rel="modulepreload" href="/js/audio.js" />
+  <link rel="modulepreload" href="/js/race-plan.js" />
+  <link rel="modulepreload" href="/vendor/three.core.js" />
+  <link rel="modulepreload" href="/js/moon-festival.js" />
+  <link rel="modulepreload" href="/js/countryside.js" />
+  <link rel="modulepreload" href="/vendor/three.tsl.js" />
+  <link rel="modulepreload" href="/js/engine/bake.js" />
+  <link rel="modulepreload" href="/js/world/ground.js" />
+  <link rel="modulepreload" href="/js/world/vegetation.js" />
+  <link rel="modulepreload" href="/js/world/water.js" />
+  <link rel="modulepreload" href="/js/world/lakeside.js" />
+  <link rel="modulepreload" href="/js/world/snow.js" />
+  <link rel="modulepreload" href="/js/world/ice.js" />
+  <link rel="modulepreload" href="/js/world/winter-props.js" />
+  <link rel="modulepreload" href="/js/world/props.js" />
+  <link rel="modulepreload" href="/js/rig.js" />
+  <link rel="modulepreload" href="/js/mobu-landmarks.js" />
+  <link rel="modulepreload" href="/js/engine/upscaler.js" />
+  <link rel="modulepreload" href="/vendor/addons/tsl/display/GTAONode.js" />
+  <link rel="modulepreload" href="/vendor/addons/tsl/display/SSGINode.js" />
+  <link rel="modulepreload" href="/vendor/addons/tsl/display/BloomNode.js" />
+  <link rel="modulepreload" href="/vendor/addons/objects/SkyMesh.js" />
+  <link rel="modulepreload" href="/vendor/addons/lights/SunLight.js" />
+  <link rel="modulepreload" href="/vendor/addons/lights/SunLightNode.js" />
+  <link rel="modulepreload" href="/js/lanterns.js" />
+  <link rel="modulepreload" href="/js/engine/simplify.js" />
+  <link rel="modulepreload" href="/js/visitors.js" />
+  <link rel="modulepreload" href="/js/engine/sculpt.js" />
+  <link rel="modulepreload" href="/js/mobu-shorts.js" />
+  <link rel="modulepreload" href="/vendor/addons/utils/BufferGeometryUtils.js" />
+  <link rel="modulepreload" href="/vendor/addons/tsl/utils/TAAUtils.js" />
+  <link rel="modulepreload" href="/vendor/addons/lights/SunLightShadow.js" />
+  <link rel="modulepreload" href="/vendor/addons/lights/SunShadowNode.js" />
+  <!-- /modules -->
+  <link rel="preload" as="fetch" href="/assets/models/mobu.glb" crossorigin />
 </head>
 <body>
   <div id="ui">
@@ -62,7 +117,27 @@
         <label for="nameInput">Your screen name</label>
         <input id="nameInput" type="text" maxlength="20" placeholder="Your screen name" autocomplete="off" />
       </div>
-      <button id="joinBtn" class="btn-green">Join the Race</button>
+      <button id="joinBtn" class="btn-green loading" disabled aria-describedby="loadStatus"><span>Getting the course ready…</span></button>
+      <p id="loadStatus" class="visually-hidden" role="status">Loading the race course</p>
+      <script>
+        // Runs before the game's modules have even arrived, so a slow visit is never a dead page.
+        window.mobuLoading = (() => {
+          const button = document.getElementById('joinBtn'), label = button.firstElementChild, status = document.getElementById('loadStatus');
+          let best = 0, over = false;
+          const failed = () => {
+            if (over) return; over = true;
+            label.textContent = 'Could not load. Tap to try again'; status.textContent = 'The race course could not be loaded';
+            button.classList.remove('loading'); button.disabled = false;
+            button.addEventListener('click', () => location.reload());
+          };
+          addEventListener('error', (e) => { if (e.target?.type === 'module' || e.filename?.startsWith(location.origin)) failed(); }, true);
+          addEventListener('unhandledrejection', failed);
+          return {
+            progress(k) { best = Math.max(best, k); button.classList.add('measured'); button.style.setProperty('--loaded', best); label.textContent = `Getting the course ready… ${Math.round(best * 100)}%`; },
+            done() { if (over) return; over = true; label.textContent = 'Join the Race'; status.textContent = 'The race course is ready'; button.classList.remove('loading', 'measured'); button.disabled = false; document.body.classList.add('course-ready'); },
+          };
+        })();
+      </script>
       <a id="offlineLink" href="/">Play a private race instead</a>
       <a id="editionLink" href="/winter">⛄ Winter edition</a>
     </div>

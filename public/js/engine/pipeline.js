@@ -172,6 +172,56 @@ export async function createEngine({ mount = document.body, trackTimestamp = fal
     graph = { pipeline, disposables, scaled };
   }
 
+  // ---- shaders, compiled in the background
+  // A material met for the first time would freeze the page (and, through the graphics
+  // process, the whole browser) while the driver compiles it. During engine.render() the
+  // pipelines are requested asynchronously instead; three.js skips an object until its own
+  // is ready. One-off renders (sky light, tyre marks, ripples) happen outside it and must
+  // not be skipped, nor may the full-screen passes once there is a picture to lose.
+  let rendering = false, warming = null, compiling = 0;
+  const warmed = new WeakSet();
+  if (engine.isWebGPU) {
+    const { backend } = renderer, create = backend.createRenderPipeline;
+    backend.createRenderPipeline = function (renderObject, promises = null) {
+      if (promises || !rendering || (renderObject.object.isQuadMesh && !warming?.cover)) return create.call(this, renderObject, promises);
+      const jobs = [];
+      create.call(this, renderObject, jobs);
+      for (const job of jobs) { compiling++; job.finally(() => { compiling--; }); }
+    };
+  }
+  /** Bring everything under `roots` that has never been drawn into the picture a few
+   *  objects per frame, off-camera ones too, so nothing is left to compile mid-race.
+   *  Needs engine.render() to keep being called; resolves when the last shader is ready.
+   *  `cover`: the canvas is hidden meanwhile. */
+  engine.warm = async (roots, { cover = false, onProgress = () => {} } = {}) => {
+    while (warming) await warming.done;
+    const fresh = [];
+    const visit = (o) => { // hidden branches wait until something shows them
+      if (!o.visible) return;
+      if ((o.isMesh || o.isSprite || o.isPoints || o.isLine) && !warmed.has(o)) { warmed.add(o); fresh.push([o, o.frustumCulled]); }
+      o.children.forEach(visit);
+    };
+    roots.forEach(visit);
+    if (!fresh.length) return;
+    for (const [o] of fresh) o.visible = false;
+    const job = warming = { cover, fresh, shown: 0, batch: 2, calm: 0, onProgress };
+    job.done = new Promise((resolve) => { job.finish = resolve; });
+    await job.done;
+  };
+  function warmStep(ms) {
+    const job = warming, { fresh } = job, pace = job.cover ? 32 : 9; // nobody is watching the canvas yet, only the progress bar
+    job.batch = Math.max(1, Math.min(24, ms < pace ? job.batch * 1.5 : ms > pace * 2 ? job.batch / 2 : job.batch));
+    if (compiling < (job.cover ? 24 : 8)) for (let n = Math.floor(job.batch); n > 0 && job.shown < fresh.length; n--) {
+      const [o] = fresh[job.shown++]; o.visible = true; o.frustumCulled = false;
+    }
+    job.onProgress(Math.max(0, job.shown - compiling) / fresh.length);
+    job.calm = job.shown === fresh.length && !compiling ? job.calm + 1 : 0;
+    if (job.calm < 3) return; // drawn whole, twice
+    for (const [o, culled] of fresh) o.frustumCulled = culled;
+    warming = null; job.finish();
+  }
+  Object.defineProperty(engine, 'warming', { get: () => warming !== null });
+
   let sunLight = null;
   engine.setScene = (nextScene, nextCamera, opts = {}) => {
     scene = nextScene; camera = nextCamera; photoreal = opts.photoreal !== false;
@@ -197,7 +247,10 @@ export async function createEngine({ mount = document.body, trackTimestamp = fal
     // 120 fps that is an 8 ms lag, and it buys back about a millisecond.
     const every = (photoreal && QUALITIES[engine.quality].shadowEvery) || 1;
     if (sunLight?.shadow) { sunLight.shadow.autoUpdate = every === 1; if (every > 1 && tick++ % every === 0) sunLight.shadow.needsUpdate = true; }
-    graph?.pipeline.render();
+    const began = performance.now();
+    rendering = true;
+    try { graph?.pipeline.render(); } finally { rendering = false; }
+    if (warming) warmStep(performance.now() - began);
   };
   engine.outputSize = () => renderer.getDrawingBufferSize(new THREE.Vector2());
   return engine;

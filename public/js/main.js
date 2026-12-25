@@ -1,13 +1,15 @@
 import * as THREE from 'three';
 import { createWorld } from './environment.js';
 import { createCourse } from './world/course.js';
-import { mobuModel } from './mobu-model.js';
+import { prepareMobuModel } from './mobu-model.js';
+import { texturesReady } from './engine/textures.js';
+import { breathe } from './engine/slices.js';
 import { season } from './engine/season.js';
 import { createEngine, createGovernor, QUALITIES } from './engine/pipeline.js';
 import { localHour, dayUniforms } from './engine/daylight.js';
 import { lampField } from './engine/tsl.js';
 import { createMobu, createWatcher, makeNameSprite, disposeRig, MOBU_SPRITE_Y } from './mobu.js';
-import { createDuckBoat } from './duck-boat.js';
+import { createDuckBoat, prepareDuckBoats } from './duck-boat.js';
 import { createCrowd } from './crowd.js';
 import { createSurfaceTrail } from './surface.js';
 import { costumeFromSeed, costumeSeedFromText } from './costumes.js';
@@ -101,7 +103,11 @@ panelResizeObserver.observe(el.topbar);
 // ---------- Three.js setup ----------
 // WebGPU where the browser has it; the renderer falls back to WebGL 2 by itself.
 // The photoreal course needs WebGPU, so older browsers keep the stylised valley.
-el.joinBtn.disabled = true; // until everything it needs exists (a second or so)
+// The join button is disabled, and shows progress, until the course has been built,
+// compiled and drawn: see the end of this file.
+const loading = window.mobuLoading;
+loading.progress(0.12);
+await breathe();
 const engine = await createEngine();
 const { renderer } = engine;
 const photorealCourse = engine.isWebGPU && !isMoonRace;
@@ -139,15 +145,23 @@ setInterval(() => { if (timeOfDay === 'live' && !document.hidden) world.setHour?
 function scaleForTime(timeSec) {
   return Math.min(2.6, Math.max(0.6, 0.55 + timeSec / 60));
 }
+async function openCourse(timeSec, raceType) { // the first one, built in short turns
+  if (photorealCourse) {
+    const trackScale = scaleForTime(timeSec);
+    valley = createCourse({ trackScale, raceType, renderer, hour: currentHour(), deferred: true });
+    await breathe();
+    await valley.prepare(trackScale, raceType, { budget: 14, rest: 0 });
+  }
+  return buildWorld(timeSec, raceType);
+}
 function buildWorld(timeSec, raceType) {
   const trackScale = scaleForTime(timeSec);
   const photoreal = photorealCourse;
   let next;
-  if (photoreal && valley) {
+  if (photoreal) {
     next = valley; next.relayout(trackScale, raceType);
     if (world !== next) next.setHour(currentHour(), { force: true });
-  } else if (photoreal) next = valley = createCourse({ trackScale, raceType, renderer, hour: currentHour() });
-  else {
+  } else {
     // The stylised worlds are always lit; make sure no lamplight leaks in.
     lampField.on.value = 0; dayUniforms.night.value = 0;
     next = createWorld({ trackScale, raceType, edition });
@@ -158,7 +172,8 @@ function buildWorld(timeSec, raceType) {
   return next;
 }
 let valley = null, world = null; // the photoreal valley lives as long as the page
-world = buildWorld(30, 'mobu');
+world = await openCourse(30, 'mobu');
+loading.progress(0.4);
 let scene = world.scene;
 
 function rebuildWorld(timeSec, raceType = state.setup.raceType) {
@@ -166,7 +181,7 @@ function rebuildWorld(timeSec, raceType = state.setup.raceType) {
   if (world.key === `${raceType}:${scaleForTime(timeSec)}`) { renderWatchers(); return; }
   const oldScene = scene, oldWorld = world;
   const next = buildWorld(timeSec, raceType);
-  if (next === oldWorld) { renderWatchers(); return; } // same valley, new course
+  if (next === oldWorld) { warmCourse(); renderWatchers(); return; } // same valley, new course
   world = next;
   scene = next.scene;
   engine.setScene(scene, camera, { photoreal: Boolean(next.photoreal) });
@@ -185,6 +200,12 @@ function rebuildWorld(timeSec, raceType = state.setup.raceType) {
   oldScene.traverse((o) => { if (o.isLight && o.shadow) o.shadow.dispose(); });
 }
 
+/** Introduce scenery nobody has seen yet gradually. The cast shows and hides its own parts. */
+function warmCourse() {
+  const cast = new Set([...state.racers, ...state.watchers.values()].map((c) => c.group));
+  return engine.warm(scene.children.filter((o) => !cast.has(o)));
+}
+
 /** Re-lay the paddock's course for the chosen duration while the host is still
  *  in setup, so that creating the race has nothing left to build. */
 let courseTimer = 0;
@@ -192,8 +213,10 @@ function prepareCourse() {
   clearTimeout(courseTimer);
   courseTimer = setTimeout(async () => {
     const { timeSec, raceType } = state.setup;
-    if (state.setup.names?.length >= SIMPLE_SHADOW_RACER_COUNT) mobuModel(1); // the big-field body
-    if (!valley || world !== valley) return;
+    const big = state.setup.names?.length >= SIMPLE_SHADOW_RACER_COUNT ? 1 : 0;
+    if (big) await prepareMobuModel(1); // the big-field body
+    if (raceType === 'lake') await prepareDuckBoats(big);
+    if (!valley || world !== valley || state.raceState !== 'idle' || state.setup.timeSec !== timeSec || state.setup.raceType !== raceType) return;
     const ready = await valley.prepare(scaleForTime(timeSec), raceType);
     if (ready && state.raceState === 'idle' && !state.racers.length && world === valley && state.setup.timeSec === timeSec && state.setup.raceType === raceType) rebuildWorld(timeSec, raceType);
   }, 200);
@@ -210,13 +233,15 @@ window.addEventListener('resize', () => {
 });
 engine.setScene(scene, camera, { photoreal: Boolean(world.photoreal) });
 
-// An understudy, drawn too small to see for the first few frames, so that his
+// An understudy, drawn too small to see while the page loads, so that his
 // sculpt and shaders are ready before the first race asks for a field of him.
+await prepareMobuModel();
+loading.progress(0.5);
+await breathe();
 const understudy = createMobu();
 understudy.group.scale.setScalar(1e-4);
 understudy.group.traverse((o) => { o.frustumCulled = false; });
 scene.add(understudy.group);
-setTimeout(() => { understudy.group.visible = false; }, 1500);
 
 // ---------- Connection / game state ----------
 const state = {
@@ -258,7 +283,7 @@ function connect(name, raceType) {
   ws = new WebSocket(websocketUrl());
   ws.addEventListener('open', () => {
     wsOpen = true;
-    if (helloName !== null) send({ type: 'hello', name: helloName, raceType: pendingRaceType });
+    send({ type: 'hello', name: helloName ?? '', raceType: pendingRaceType }); // the course counts even without a name
   });
   ws.addEventListener('message', (ev) => {
     let msg;
@@ -288,6 +313,9 @@ function handle(msg) {
       state.users = msg.users;
       state.raceState = msg.state === 'countdown' ? 'counting' : msg.state;
       state.setup = msg.setup;
+      // This greeting was written before the server heard which course the host picked.
+      // Keep the pick, or restoring the saved racer list would send the old course back.
+      if (!state.offline && state.isHost && state.raceState === 'idle') state.setup = { ...msg.setup, raceType: pendingRaceType };
       raceAudio.setPhase(state.raceState, state.setup.raceType);
       if (state.raceState === 'idle' && valley) prepareCourse();
       else rebuildWorld(state.setup.timeSec, state.setup.raceType);
@@ -542,6 +570,7 @@ function selectedRaceType() {
 }
 
 function join() {
+  if (el.joinBtn.disabled) return; // Enter in the name field, while still loading
   // The join gesture unlocks Web Audio before any countdown or remote event.
   raceAudio.unlock();
   const name = el.nameInput.value.trim();
@@ -1586,7 +1615,7 @@ function tick(timestamp) {
   crowd.update(now, dt, camera, window.innerWidth, window.innerHeight, racing ? state.leaderIds ?? [] : []);
   // Waiting in the paddock is not worth a hot laptop: draw every other frame
   // until something is actually happening.
-  idleSkip = state.raceState === 'idle' && !dragging && dt < 0.025 && !idleSkip;
+  idleSkip = !engine.warming && state.raceState === 'idle' && !dragging && dt < 0.025 && !idleSkip;
   if (idleSkip) return;
   engine.render();
   if (world.photoreal && state.raceState !== 'idle') governor.update(dt, (performance.now() - began) / 1000);
@@ -1595,5 +1624,20 @@ function tick(timestamp) {
 // If the page loads when a race is already running (late joiner), welcome.state
 // tells us; the next race_start/reset will resync. Mark ready and go.
 refreshSetupUI();
-el.joinBtn.disabled = false;
 tick();
+await Promise.all([
+  texturesReady(),
+  engine.warm([scene], { cover: true, onProgress: (k) => loading.progress(0.5 + 0.5 * k) }),
+]);
+understudy.group.visible = false;
+governor.reset();
+loading.done();
+raceAudio.prime();
+// Lay out the course that is picked while the visitor is still on the join screen.
+const previewCourse = () => {
+  if (state.raceState !== 'idle' || state.myId) return;
+  state.setup.raceType = selectedRaceType();
+  prepareCourse();
+};
+for (const input of raceTypeInputs) input.addEventListener('change', previewCourse);
+if (selectedRaceType() !== world.raceType) previewCourse(); // picked while loading

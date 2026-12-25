@@ -319,8 +319,18 @@ async function main() {
   }
   console.log('STEP 8: duration-specific caps (12/24/50/100) and large grids OK');
 
+  // 9. A host who leaves the name box empty still picks the course.
+  await Promise.all([A, B, C].map((ws) => new Promise((resolve) => { ws.on('close', resolve); ws.close(); })));
+  await new Promise((resolve) => { setTimeout(resolve, 100); }); // let the server see them leave
+  const solo = await connect(port);
+  assert.strictEqual((await waitFor(solo, (m) => m.type === 'welcome', 'welcome unnamed host')).isHost, true);
+  send(solo, { type: 'hello', name: '', raceType: 'lake' });
+  const unnamed = await waitFor(solo, (m) => m.type === 'setup_updated', 'course from an unnamed host');
+  assert.strictEqual(unnamed.setup.raceType, 'lake');
+  console.log('STEP 9: unnamed host picks the course OK');
+
   // cleanup
-  A.close(); B.close(); C.close();
+  solo.close();
   clearTimeout(GLOBAL_TIMEOUT);
   httpServer.close();
   console.log('PASS');

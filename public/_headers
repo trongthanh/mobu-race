@@ -1,0 +1,6 @@
+# Cloudflare Pages. Everything else is revalidated on each visit, so code and the
+# model it was built for never go out of step. These change only by getting a new name.
+/assets/textures/*
+  Cache-Control: public, max-age=2592000
+/assets/audio/*
+  Cache-Control: public, max-age=2592000

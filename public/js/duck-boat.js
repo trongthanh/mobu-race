@@ -18,6 +18,7 @@ import { createMobu } from './mobu.js';
 import { costumeFromSeed } from './costumes.js';
 import { waterAt, WATER_LEVEL } from './surface.js';
 import { season } from './engine/season.js';
+import { inSlices } from './engine/slices.js';
 
 const { lerp, smoothstep: sstep } = THREE.MathUtils;
 const TAU = Math.PI * 2;
@@ -93,10 +94,22 @@ const PAINT = { cream: 0xfff0d6, bill: 0xf5821e, ink: 0x17110f, white: 0xffffff,
 /** Everything but the colours: [mesh, colour name, bone, roughness, metalness, glow]. */
 const kits = new Map();
 function kit(lod, sled) {
-  if (kits.has(lod + 2 * sled)) return kits.get(lod + 2 * sled);
+  const steps = kitWork(lod, sled);
+  while (!kits.has(lod + 2 * sled)) steps.next();
+  return kits.get(lod + 2 * sled);
+}
+const kitting = new Map(); // half-built ones: see prepareDuckBoats()
+function kitWork(lod, sled) {
+  const key = lod + 2 * sled;
+  if (!kitting.has(key)) kitting.set(key, makeKit(lod, sled));
+  return kitting.get(key);
+}
+function* makeKit(lod, sled) {
   const list = [], seg = lod ? 10 : 22;
   const add = (mesh, colour, bone = 'hull', rough = 0.2, metal = 0, glow = 0) => list.push([mesh, colour, bone, rough, metal, glow]);
+  yield;
   const shell = sculpt(sled ? sledHull : hull, sled ? [-0.74, -0.06, -1.14] : [-0.62, -0.34, -1.14], [sled ? 0.74 : 0.62, 0.82, 1.10], lod ? 0.055 : 0.034);
+  yield;
   // Paint lines are cut into the moulding, so they stay crisp at any distance.
   const inside = (x, y, z) => 0.012 - (sled ? hole : well)(x, y, z), sheer = (z) => 0.075 + 0.05 * z * z;
   const outside = cut(shell, (...p) => -inside(...p));
@@ -104,6 +117,7 @@ function kit(lod, sled) {
   add(cut(outside, (x, y, z) => y - sheer(z) - 0.022), 'body');
   add(cut(outside, (x, y, z) => 0.022 - Math.abs(y - sheer(z))), 'trim');
   add(cut(outside, (x, y, z) => sheer(z) - 0.022 - y), 'cream');
+  yield;
   add(sculpt(bill, [-0.13, 0.44, 0.88], [0.13, 0.63, 1.24], lod ? 0.026 : 0.017), 'bill');
   for (const s of [-1, 1]) {
     const z = headZ(s * 0.088, 0.592);
@@ -113,13 +127,17 @@ function kit(lod, sled) {
     add(solid(new THREE.SphereGeometry(1, 6, 5), [s * 0.022, 0.586, 1.028], [0.5, 0, 0], [0.006, 0.005, 0.012]), 'ink');
   }
   if (!sled) {
+  yield;
   // bench, cushion and a low back that leaves his outfit in view
   const cushion = (x, y, z) => box(x, y, z, [0, 0.385, -0.17], [0.27, 0.045, 0.19], 0.04) + 0.006 * Math.cos(x * 58);
   const back = (x, y, z) => box(x, y - (z + 0.40) * -0.8, z, [0, 0.50, -0.40], [0.26, 0.11, 0.035], 0.034) + 0.005 * Math.cos(x * 58);
   const fine = lod ? 0.045 : 0.028;
+  yield;
   add(sculpt(cushion, [-0.32, 0.30, -0.40], [0.32, 0.46, 0.06], fine), 'trim', 'hull', 0.6);
+  yield;
   add(sculpt(back, [-0.32, 0.32, -0.52], [0.32, 0.68, -0.30], fine), 'trim', 'hull', 0.6);
   add(solid(new THREE.BoxGeometry(0.44, 0.24, 0.26), [0, 0.225, -0.18]), 'cream', 'hull', 0.4);
+  yield;
   // steering column and bars that sweep back to his flippers
   add(tube([[0, 0.12, 0.42], [0, 0.40, 0.50]], 0.022, 2), 'steel', 'hull', 0.25, 1);
   add(tube([[0, 0.38, 0.495], [0, 0.60, 0.515], [0, 0.655, 0.50]], 0.017, 6), 'steel', 'bars', 0.25, 1);
@@ -127,6 +145,7 @@ function kit(lod, sled) {
   add(tube(bars, 0.015, lod ? 18 : 40), 'steel', 'bars', 0.22, 1);
   for (const s of [-1, 1]) add(tube([[s * 0.466, 0.738, -0.07], [s * 0.478, 0.739, 0.08]], 0.025, 3, 10), 'rubber', 'bars', 0.75);
   add(solid(new THREE.SphereGeometry(0.034, seg, 10), [0.10, 0.70, 0.50], [0, 0, 0], [1, 0.8, 1]), 'brass', 'bars', 0.2, 1); // a bell
+  yield;
   // cranks: axle, two arms, two pedals that stay level
   const [, cy, cz] = PIVOT.crank;
   add(tube([[-0.13, cy, cz], [0.13, cy, cz]], 0.016, 1), 'steel', 'crank', 0.3, 1);
@@ -136,6 +155,7 @@ function kit(lod, sled) {
     add(solid(new THREE.BoxGeometry(0.115, 0.022, 0.085), [s * 0.155, cy + s * CRANK, cz]), 'rubber', s < 0 ? 'pedalL' : 'pedalR', 0.8);
   }
   add(tube([[0, 0.08, cz], [0, cy, cz]], 0.024, 2), 'steel', 'hull', 0.35, 1);
+  yield;
   // stern paddle wheel: two hoops, eight boards, half under water
   const [, wy, wz] = PIVOT.wheel, R = 0.20;
   for (const s of [-1, 1]) {
@@ -145,6 +165,7 @@ function kit(lod, sled) {
   add(tube([[-0.22, wy, wz], [0.22, wy, wz]], 0.016, 1), 'steel', 'wheel', 0.3, 1);
   for (let i = 0; i < 8; i++) { const a = i / 8 * TAU; add(solid(new THREE.BoxGeometry(0.35, 0.085, 0.014), [0, wy + Math.cos(a) * R * 0.80, wz + Math.sin(a) * R * 0.80], [a, 0, 0]), 'trim', 'wheel', 0.4); }
   } else {
+    yield;
     // two runners that curl up at the bow, each on three posts
     const ice = -SLED.lift, soft = lod ? 16 : 40;
     for (const s of [-1, 1]) {
@@ -154,12 +175,14 @@ function kit(lod, sled) {
       for (const z of [-0.60, -0.08, 0.44]) add(tube([[x, ice + 0.04, z], [x * 0.93, 0.05, z * 0.94]], 0.021, 2), 'steel', 'hull', 0.3, 1);
     }
     for (const z of [-0.60, 0.52]) add(tube([[-SLED.runner, ice + 0.05, z], [0, ice + 0.075, z], [SLED.runner, ice + 0.05, z]], 0.014, 6), 'steel', 'hull', 0.3, 1);
+    yield;
     // a saddle at the back of the hole to perch on, and a hoop to hold
     add(sculpt((x, y, z) => box(x, y, z, [0, 0.115, -0.335], [0.30, 0.045, 0.10], 0.04) + 0.006 * Math.cos(x * 58), [-0.35, 0.04, -0.47], [0.35, 0.19, -0.20], lod ? 0.045 : 0.028), 'trim', 'hull', 0.6);
     const hoop = [[-0.414, 0.398, 0.00], [-0.424, 0.398, 0.13], [-0.36, 0.41, 0.28], [-0.19, 0.44, 0.40], [0, 0.45, 0.43], [0.19, 0.44, 0.40], [0.36, 0.41, 0.28], [0.424, 0.398, 0.13], [0.414, 0.398, 0.00]];
     add(tube(hoop, 0.015, lod ? 18 : 40), 'steel', 'bars', 0.22, 1);
     for (const s of [-1, 1]) add(tube([[s * 0.413, 0.398, -0.02], [s * 0.424, 0.398, 0.11]], 0.024, 3, 10), 'rubber', 'bars', 0.75);
     add(tube([[0, 0.30, 0.50], [0, 0.45, 0.43]], 0.020, 2), 'steel', 'hull', 0.25, 1);
+    yield;
     // dressed for it: a scarf about the neck and earmuffs
     const knit = (y, z, r, fat, tilt) => solid(new THREE.TorusGeometry(r, fat, 9, lod ? 20 : 34), [0, y, z], [Math.PI / 2 + tilt, 0, 0], [1, 1, 1.25]);
     add(knit(0.402, 0.775, 0.150, 0.046, -0.36), 'trim', 'hull', 0.92); add(knit(0.372, 0.768, 0.158, 0.038, -0.22), 'trim', 'hull', 0.92);
@@ -167,6 +190,7 @@ function kit(lod, sled) {
     add(tube(Array.from({ length: 11 }, (_, i) => { const a = i / 10 * Math.PI; return [Math.cos(a) * 0.196, 0.55 + Math.sin(a) * 0.172, 0.805]; }), 0.013, lod ? 12 : 24, 6), 'steel', 'hull', 0.3, 1);
     for (const s of [-1, 1]) add(sculpt((x, y, z) => ellipsoid(x, y, z, [s * 0.200, 0.55, 0.805], [0.046, 0.074, 0.074]) + 0.004 * Math.sin(x * 130) * Math.sin(y * 120) * Math.sin(z * 125), [s * 0.2 - 0.07, 0.46, 0.71], [s * 0.2 + 0.07, 0.64, 0.90], lod ? 0.028 : 0.017), 'trim', 'hull', 0.92);
   }
+  yield;
   // a pennant and a riding light, for the long evenings
   add(tube([[0, 0.30, -0.70], [0, 1.10, -0.74]], 0.009, 2, 6), 'steel', 'hull', 0.3, 1);
   add(solid(new THREE.SphereGeometry(0.034, seg, 10), [0, 1.125, -0.74]), 'lamp', 'hull', 0.25, 0, 1);
@@ -196,6 +220,14 @@ function boatGeometry(livery, lod, sled) {
   g.userData.shared = true;
   geometries.set(key, g);
   return g;
+}
+
+/** Mould the boats ahead of the first race on the water, in short turns. */
+export function prepareDuckBoats(lod = 0, sled = season.winter ? 1 : 0) {
+  return inSlices((function* () {
+    if (!kits.has(lod + 2 * sled)) yield* kitWork(lod, sled);
+    for (let livery = 0; livery < LIVERIES.length; livery++) { yield; boatGeometry(livery, lod, sled); }
+  })(), 8);
 }
 
 /** The same boat for the back of a big field. */

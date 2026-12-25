@@ -15,6 +15,7 @@ import { snowGroundMaterial, snowBedMaterial, createMarks, createSnowfall, winte
 import { createIce, frozenPondMaterial } from './ice.js';
 import * as winterProps from './winter-props.js';
 import * as props from './props.js';
+import { breathe } from '../engine/slices.js';
 
 const TAU = Math.PI * 2;
 function rng(seed) {
@@ -326,7 +327,7 @@ const sameCourse = (p, q) => Boolean(p && q) && p.trackScale === q.trackScale &&
 
 /** One valley per page. relayout() changes the course or its length; the sky,
  *  lights, grass, props and every compiled shader stay. */
-export function createCourse({ trackScale = 1, raceType = 'mobu', renderer, hour = localHour() } = {}) {
+export function createCourse({ trackScale = 1, raceType = 'mobu', renderer, hour = localHour(), deferred = false } = {}) {
   const scene = new THREE.Scene();
   const winter = season.winter; scene.userData.edition = winter ? 'winter' : 'classic';
   const day = createDaylight(scene, renderer, { radius: 620, fogFar: winter ? 330 : 430 });
@@ -397,12 +398,12 @@ export function createCourse({ trackScale = 1, raceType = 'mobu', renderer, hour
     },
     /** Build a layout in the gaps between frames. Resolves true when it is ready
      *  to go live, false if another length was asked for meanwhile. */
-    async prepare(scale, type = world.raceType) {
+    async prepare(scale, type = world.raceType, { budget = 5, rest = 12 } = {}) {
       const key = keyFor(scale, type);
       if (sameCourse(live?.key, key)) { pending = null; return true; }
       const job = begin(key);
-      while (!advance(job, 5)) {
-        await new Promise((r) => { setTimeout(r, 12); });
+      while (!advance(job, budget)) {
+        await breathe(rest);
         if (pending !== job) return sameCourse(live?.key, key);
       }
       return true;
@@ -429,7 +430,7 @@ export function createCourse({ trackScale = 1, raceType = 'mobu', renderer, hour
     },
     dispose() { day.dispose?.(); },
   };
-  world.relayout(trackScale, raceType);
+  if (!deferred) world.relayout(trackScale, raceType); // else the caller prepares it, then calls relayout()
   setHour(hour, { force: true });
   return world;
 }
