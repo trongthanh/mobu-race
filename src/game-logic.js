@@ -23,6 +23,7 @@
 // (buildPlan / maxRacersForTime / randomSlots are re-exported from race-plan)
 
 import { buildPlan, maxRacersForTime, randomSlots } from '../public/js/race-plan.js';
+import { createPausableClock } from '../public/js/pause-clock.js';
 
 export { buildPlan, maxRacersForTime, randomSlots };
 
@@ -94,6 +95,12 @@ export function createGameLogic(adapter) {
   let race = null;          // { timers, racers, timeSec, raceType, plan, winnerId,
                              //   startAt, leaderId, leaderTimer, lastResults, finishParking }
   let nextIndex = 0;
+  // Everything the race waits for runs on this clock, so a pause holds it all.
+  const clock = createPausableClock({
+    now: () => adapter.now(),
+    schedule: (fn, ms) => adapter.schedule(fn, ms),
+    clear: (id) => adapter.clearSchedule(id),
+  });
 
   // ---- internal helpers ----
 
@@ -144,10 +151,20 @@ export function createGameLogic(adapter) {
   function clearRaceTimers() {
     if (!race) return;
     for (const t of race.timers) {
-      adapter.clearSchedule(t);
+      clock.cancel(t);
     }
     if (race.leaderTimer) adapter.clearScheduleInterval(race.leaderTimer);
     race.timers = [];
+  }
+
+  function setPaused(paused) {
+    if (paused === clock.paused) return;
+    if (paused) clock.pause(); else clock.resume();
+    adapter.broadcast({
+      type: 'paused',
+      paused,
+      ...(state === 'racing' ? { elapsed: (clock.now() - race.startAt) / 1000 } : {}),
+    });
   }
 
   function startCountdown() {
@@ -160,12 +177,12 @@ export function createGameLogic(adapter) {
       s -= 1;
       if (s >= 1) {
         adapter.broadcast({ type: 'countdown', seconds: s });
-        race.timers.push(adapter.schedule(tick, 1000));
+        race.timers.push(clock.after(tick, 1000));
       } else {
         startRace();
       }
     };
-    race.timers.push(adapter.schedule(tick, 1000));
+    race.timers.push(clock.after(tick, 1000));
   }
 
   function startRace() {
@@ -175,7 +192,7 @@ export function createGameLogic(adapter) {
     state = 'racing';
     race.plan = plan;
     race.winnerId = 'r' + winnerIdx;
-    race.startAt = adapter.now();
+    race.startAt = clock.now();
     race.leaderId = null;
     race.finished = false;
 
@@ -191,8 +208,8 @@ export function createGameLogic(adapter) {
 
     // leader tick every 500ms
     const leaderTimer = adapter.scheduleInterval(() => {
-      if (state !== 'racing' || !race || race.finished) return;
-      const elapsed = (adapter.now() - race.startAt) / 1000;
+      if (state !== 'racing' || !race || race.finished || clock.paused) return;
+      const elapsed = (clock.now() - race.startAt) / 1000;
       let best = null;
       let bestP = -1;
       for (const r of race.racers) {
@@ -214,7 +231,7 @@ export function createGameLogic(adapter) {
     const lastFinish = Math.max(
       ...race.racers.map((r) => race.plan[r.id][race.plan[r.id].length - 1][0]),
     );
-    race.timers.push(adapter.schedule(finishRace, lastFinish * 1000 + 600));
+    race.timers.push(clock.after(finishRace, lastFinish * 1000 + 600));
   }
 
   function finishRace() {
@@ -222,7 +239,7 @@ export function createGameLogic(adapter) {
     race.finished = true;
     if (race.leaderTimer) adapter.clearScheduleInterval(race.leaderTimer);
     state = 'finished';
-    const elapsed = (adapter.now() - race.startAt) / 1000;
+    const elapsed = (clock.now() - race.startAt) / 1000;
     const results = race.racers
       .map((r) => {
         const p = progressAt(race.plan[r.id], elapsed);
@@ -288,6 +305,7 @@ export function createGameLogic(adapter) {
       users: userList(),
       state,
       setup: setupSnapshot(),
+      paused: clock.paused,
     };
     // Late joiners catch up to whatever stage the race is at.
     if (state === 'ready' && race) {
@@ -303,7 +321,7 @@ export function createGameLogic(adapter) {
           ? Math.max(
               ...race.racers.map((r) => race.plan[r.id][race.plan[r.id].length - 1][0]),
             ) + 5
-          : (adapter.now() - race.startAt) / 1000;
+          : (clock.now() - race.startAt) / 1000;
       welcome.race = {
         timeSec: race.timeSec,
         raceType: race.raceType,
@@ -330,6 +348,7 @@ export function createGameLogic(adapter) {
     adapter.removePeer(peer);
     if (wasHost) promoteHost();
     else broadcastUsers();
+    if (users.size === 0) clock.resume(); // nobody is left to do it
     if (users.size === 0 && state !== 'idle') {
       clearRaceTimers();
       if (race && race.leaderTimer) adapter.clearScheduleInterval(race.leaderTimer);
@@ -417,6 +436,7 @@ export function createGameLogic(adapter) {
       case 'create': {
         const roster = setupSnapshot().names;
         if (!user.isHost || state !== 'idle' || roster.length < 2) return;
+        setPaused(false); // moving on to another stage ends a pause
         const slots = randomSlots(roster.length);
         const racers = roster.map((name, i) => ({
           id: 'r' + i,
@@ -446,12 +466,18 @@ export function createGameLogic(adapter) {
       }
       case 'start': {
         if (!user.isHost || state !== 'ready') return;
+        setPaused(false);
         startCountdown();
         return;
       }
       case 'reset': {
         if (!user.isHost || (state !== 'ready' && state !== 'finished')) return;
+        setPaused(false);
         resetToIdle();
+        return;
+      }
+      case 'pause': {
+        if (user.isHost) setPaused(Boolean(msg.paused));
         return;
       }
       case 'assign_host': {

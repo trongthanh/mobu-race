@@ -27,6 +27,7 @@ PLAN.md for the original brief.
 - `node tests/scenery-check.mjs` — track-facing house facades in both editions;
   Moon-only goat/coconut replacements, geometry and grounding across land/lake scales.
 
+- `node tests/pause-check.mjs` — server pause on a fake clock: countdown, race, results and late joiners all lose no time.
 - `node tests/loading-check.mjs` — the module preload list in `index.html` equals the import
   graph, textures exist in the format the loader requests. After adding or removing a client
   module run it with `--write`.
@@ -46,6 +47,18 @@ Do not add a separate CI deployment workflow or commit `dist/`. The `deploy:page
 `deploy:worker` package scripts are manual fallbacks; normal production deployment is a
 Cloudflare build triggered by Git.
 
+**Tell the user about this.** The game is built and hosted on Cloudflare, so a push to
+`main` is a production release (https://moburace.pages.dev). When reporting on work:
+
+- Before pushing, make clear that the push also deploys the live site.
+- After pushing, say that Cloudflare is building it, then check the result and report it.
+  GitHub has only shown a status for the Pages build, so do not claim the Worker was
+  redeployed unless you confirmed it.
+- If `src/game-logic.js`, `cloudflare/` or `public/js/pause-clock.js` changed, say that the
+  Worker must update too, and that `/live` needs a check on the live site.
+- `pnpm start` is only the local Node server; working there does not prove the Cloudflare
+  Worker works.
+
 ## Verification
 
 - After implementing a substantial user-visible change, verify it in the browser with Chrome DevTools MCP. For a full implementation check, always hand off to a background agent pinned to `openai-codex/gpt-5.6-luna`; it must exercise the relevant flow, inspect the rendered scene, and check the console. For small, targeted changes (for example, a generator button's label, layout, or click action), do not start browser verification automatically: ask the user for confirmation first. Once confirmed, the primary agent should use Chrome DevTools MCP directly; do not delegate these quick checks.
@@ -54,7 +67,7 @@ Cloudflare build triggered by Git.
 
 - `src/game-logic.js` — **pure shared game logic**: state machine (`idle | ready |
   countdown | racing | finished`), `buildPlan` / `randomSlots` re-exports, message
-  handling (`ping/hello/rename/setup/create/start/reset/assign_host`), name validation,
+  handling (`ping/hello/rename/setup/create/start/pause/reset/assign_host`), name validation,
   `progressAt`, `sanitizeSetup`, `syncVisitors` logic. No platform dependencies —
   communicates through a thin adapter object passed at construction.
 - `server/index.js` — Node.js adapter: express + ws wiring around `createGameLogic`.
@@ -103,6 +116,12 @@ Cloudflare build triggered by Git.
 - `public/js/engine/` — WebGPU renderer: `pipeline.js` (quality tiers, SSGI/GTAO, temporal
   upscaling, governor), `daylight.js` (sun/moon/sky/exposure from the hour), `tsl.js`
   (shared shader helpers), `upscaler.js` (patched three.js TAAU), `bake.js`, `textures.js`.
+- **Pause**: `sceneClock` (`engine/clock.js`) is the scene's time, and TSL `time` follows it.
+  Anything that moves in the scene, makes a sound or times the race must use it (or the `now` /
+  `sceneDt` that `tick()` derives from it), never `performance.now()` or `setTimeout`. The camera,
+  level of detail and interface stay on real time. `{type:'pause', paused}` is host-only; the server
+  runs its race timers on the same `createPausableClock` (`pause-clock.js`) and broadcasts `paused`.
+  Creating, starting or resetting a race ends a pause.
 - **Loading**: the join button (inline script in `index.html`, `window.mobuLoading`) shows progress
   and stays disabled until the course is built, compiled and drawn (end of `main.js`). Never
   enable it earlier: joining while shaders compile freezes the browser. Long jobs are
@@ -122,7 +141,9 @@ Cloudflare build triggered by Git.
   Keep layout values in `courseUniforms` and repeated props in the instance pool; a new
   material or `InstancedMesh` per race recompiles shaders and freezes the page. Never put a
   `select()`/`If` around an SSGI sample: three r186 then loops forever building the shader.
-- `public/vendor/three.webgpu.js`, `three.tsl.js`, `addons/` — vendored Three.js r186; every
+- `public/vendor/three.webgpu.js`, `three.tsl.js`, `addons/` — vendored Three.js r186, with fixes to
+  the motion vectors of skinned and morphed meshes marked `Mobu Race` (keep them when upgrading, or
+  racers turn jagged); every
   module imports `'three'` through the page's import map. Clients load plain ES modules from
   the static `public/` root. There is no bundler: Cloudflare Pages runs the lightweight
   `build:pages` step only to copy `public/` and generate the Worker endpoint config.

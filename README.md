@@ -167,6 +167,8 @@ fallback. The production build replaces it with the Worker endpoint.
   Joining mid-race syncs you into the live race.
 - **Cameras** — follow the current leader; switch between Chase / Front / High / Orbit
   (drag to orbit, wheel to zoom in Orbit mode).
+- **Pause** — the Pause button or `P` freezes the whole scene while the cameras keep working.
+  In a live race only the host can pause, and it pauses for everyone.
 
 UI text is set in [Reddit Sans](https://fonts.google.com/specimen/Reddit+Sans) (Google
 Fonts), falling back to the system sans-serif stack.

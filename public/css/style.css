@@ -479,6 +479,17 @@ body.live-race #joinBtn { margin-top: 2px; }
   border-color: #c7b9a5;
 }
 
+#pauseBtn { margin-left: auto; white-space: nowrap; }
+#pauseBtn.on { color: #fff; background: #58b24a; border-color: #3d7d33; }
+
+/* Sits under the clock, clear of the middle of the picture. */
+#pausedBadge {
+  position: fixed; top: 82px; left: 50%; transform: translateX(-50%); z-index: 21;
+  padding: 5px 16px; font-size: 15px; font-weight: 800; color: #5a3a1a; white-space: nowrap;
+  background: #ffe9a8; border: 2px solid #e8b64c; border-radius: 999px;
+}
+#pausedBadge.empty { visibility: hidden; }
+
 .cam-row { display: flex; gap: 6px; margin-top: 6px; }
 
 .cam-btn {
@@ -673,6 +684,7 @@ body.live-race #joinBtn { margin-top: 2px; }
   #roleBadge { font-size: 13px; }
 
   #timer { font-size: 24px; width: 150px; top: 8px; }
+  #pausedBadge { top: 64px; padding: 3px 12px; font-size: 13px; }
 
   #leaderboard {
     top: auto;

@@ -25030,6 +25030,7 @@ class Skeleton {
 		const boneInverses = this.boneInverses;
 
 		this.boneMatrices = new Float32Array( bones.length * 16 );
+		this.previousBoneMatrices = new Float32Array( bones.length * 16 ); // Mobu Race: see skinning() in three.webgpu.js
 
 		// calculate inverse bone matrices if necessary
 

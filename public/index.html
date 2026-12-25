@@ -46,6 +46,7 @@
   <link rel="modulepreload" href="/js/mobu-model.js" />
   <link rel="modulepreload" href="/js/engine/textures.js" />
   <link rel="modulepreload" href="/js/engine/slices.js" />
+  <link rel="modulepreload" href="/js/engine/clock.js" />
   <link rel="modulepreload" href="/js/engine/season.js" />
   <link rel="modulepreload" href="/js/engine/pipeline.js" />
   <link rel="modulepreload" href="/js/engine/daylight.js" />
@@ -73,6 +74,7 @@
   <link rel="modulepreload" href="/js/world/props.js" />
   <link rel="modulepreload" href="/js/rig.js" />
   <link rel="modulepreload" href="/js/mobu-landmarks.js" />
+  <link rel="modulepreload" href="/js/pause-clock.js" />
   <link rel="modulepreload" href="/js/engine/upscaler.js" />
   <link rel="modulepreload" href="/vendor/addons/tsl/display/GTAONode.js" />
   <link rel="modulepreload" href="/vendor/addons/tsl/display/SSGINode.js" />
@@ -215,6 +217,7 @@
       <div id="camPanel" class="panel small">
         <div class="camera-heading">
           <div class="field-label">Camera</div>
+          <button id="pauseBtn" class="sound-btn hidden" type="button">⏸️ Pause</button>
           <button id="soundBtn" class="sound-btn" type="button" aria-pressed="true" title="Mute race sounds">🔊 Sound</button>
         </div>
         <div class="cam-row">
@@ -255,6 +258,8 @@
       </div>
 
     </div>
+
+    <div id="pausedBadge" class="empty" role="status"></div>
 
     <!-- Countdown -->
     <div id="countdown" class="overlay big hidden">3</div>

@@ -2,6 +2,8 @@
 
 const COLORS = ['#ffc93c', '#ff8c42', '#7fd8be', '#f472b6', '#8ab6f9', '#b98cf7', '#ff6b6b', '#9bd45f'];
 
+import { sceneClock } from './engine/clock.js';
+
 export function createConfetti(canvas) {
   const ctx = canvas.getContext('2d');
   let raf = null;
@@ -29,9 +31,9 @@ export function createConfetti(canvas) {
     }
   }
 
-  function frame(ts) {
+  function frame() {
     raf = requestAnimationFrame(frame);
-    const dt = Math.min(0.05, (ts - last) / 1000 || 0.016);
+    const ts = sceneClock.now(), dt = Math.min(0.05, (ts - last) / 1000); // 0 while paused: it hangs in the air
     last = ts;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     if (parts.length < 220) spawn(Math.ceil(dt * 70)); // steady stream
@@ -60,7 +62,7 @@ export function createConfetti(canvas) {
     spawn(140);
     canvas.classList.remove('hidden');
     if (!raf) {
-      last = performance.now();
+      last = sceneClock.now();
       raf = requestAnimationFrame(frame);
     }
   }

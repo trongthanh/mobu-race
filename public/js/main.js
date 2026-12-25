@@ -4,6 +4,7 @@ import { createCourse } from './world/course.js';
 import { prepareMobuModel } from './mobu-model.js';
 import { texturesReady } from './engine/textures.js';
 import { breathe } from './engine/slices.js';
+import { sceneClock } from './engine/clock.js';
 import { season } from './engine/season.js';
 import { createEngine, createGovernor, QUALITIES } from './engine/pipeline.js';
 import { localHour, dayUniforms } from './engine/daylight.js';
@@ -68,7 +69,7 @@ const el = {
   readyPanel: $('readyPanel'), readyInfo: $('readyInfo'), startBtn: $('startBtn'), cancelBtn: $('cancelBtn'),
   readyWaiting: $('readyWaiting'), readyWaitingInfo: $('readyWaitingInfo'),
   waitingPanel: $('waitingPanel'), setupInfo: $('setupInfo'), waitingRacers: $('waitingRacers'), waitingRacerList: $('waitingRacerList'),
-  camPanel: $('camPanel'), soundBtn: $('soundBtn'),
+  camPanel: $('camPanel'), soundBtn: $('soundBtn'), pauseBtn: $('pauseBtn'), pausedBadge: $('pausedBadge'),
   raceHud: $('raceHud'), timer: $('timer'), lbList: $('lbList'), lbExitLayer: $('lbExitLayer'), leaderboard: $('leaderboard'),
   countdown: $('countdown'),
   congrats: $('congrats'), congratsName: $('congratsName'), confettiCanvas: $('confetti'),
@@ -139,7 +140,7 @@ qualitySelect.addEventListener('change', () => {
   remember('quality', qualitySelect.value);
   engine.setQuality(qualitySelect.value); world.setDetail?.(engine.quality); governor.reset();
 });
-setInterval(() => { if (timeOfDay === 'live' && !document.hidden) world.setHour?.(currentHour()); }, 20000);
+setInterval(() => { if (timeOfDay === 'live' && !document.hidden && !sceneClock.paused) world.setHour?.(currentHour()); }, 20000);
 
 // Track length follows the race time set by the host (rebuilt on race create).
 function scaleForTime(timeSec) {
@@ -255,7 +256,7 @@ const state = {
   racers: [],        // {id,name,lane,slot, lateral, startFrac, mobu refs, progress, finished}
   plan: null,
   timeSec: 0,
-  raceStartAt: 0,    // local clock ms (set on race_start)
+  raceStartAt: 0,    // scene clock ms (set on race_start)
   leaderId: null,
   winnerId: null,
   congratsShown: false,
@@ -313,6 +314,7 @@ function handle(msg) {
       state.users = msg.users;
       state.raceState = msg.state === 'countdown' ? 'counting' : msg.state;
       state.setup = msg.setup;
+      setPaused(Boolean(msg.paused));
       // This greeting was written before the server heard which course the host picked.
       // Keep the pick, or restoring the saved racer list would send the old course back.
       if (!state.offline && state.isHost && state.raceState === 'idle') state.setup = { ...msg.setup, raceType: pendingRaceType };
@@ -381,6 +383,9 @@ function handle(msg) {
     case 'race_finish':
       showCongrats(msg);
       break;
+    case 'paused':
+      setPaused(msg.paused, msg.elapsed);
+      break;
     case 'error':
       console.warn(`Server rejected request (${msg.code || 'error'}): ${msg.message || 'Unknown error'}`);
       if (msg.code === 'name_taken' || msg.code === 'name_too_long') {
@@ -410,7 +415,7 @@ const offlineTimers = new Set();
 let offlineRace = null;
 
 function setOfflineTimer(fn, delay) {
-  const id = setTimeout(() => {
+  const id = sceneClock.after(() => { // so a pause holds the countdown and the results too
     offlineTimers.delete(id);
     fn();
   }, delay);
@@ -419,7 +424,7 @@ function setOfflineTimer(fn, delay) {
 }
 
 function clearOfflineTimers() {
-  for (const id of offlineTimers) clearTimeout(id);
+  for (const id of offlineTimers) sceneClock.cancel(id);
   offlineTimers.clear();
 }
 
@@ -479,6 +484,7 @@ function runOfflineCommand(msg) {
     }
     case 'create': {
       if (state.raceState !== 'idle' || state.setup.names.length < 2) return;
+      resumeOffline();
       const slots = randomSlots(state.setup.names.length);
       const racers = state.setup.names.map((name, i) => ({
         id: `r${i}`,
@@ -497,6 +503,7 @@ function runOfflineCommand(msg) {
     }
     case 'start': {
       if (state.raceState !== 'ready' || !offlineRace) return;
+      resumeOffline();
       handle({ type: 'countdown', seconds: 3 });
       setOfflineTimer(() => handle({ type: 'countdown', seconds: 2 }), 1000);
       setOfflineTimer(() => handle({ type: 'countdown', seconds: 1 }), 2000);
@@ -505,14 +512,23 @@ function runOfflineCommand(msg) {
     }
     case 'reset': {
       if (state.raceState !== 'ready' && state.raceState !== 'finished') return;
+      resumeOffline();
       clearOfflineTimers();
       offlineRace = null;
       handle({ type: 'reset', setup: { ...state.setup, names: state.setup.names.slice() } });
       return;
     }
+    case 'pause':
+      handle({ type: 'paused', paused: Boolean(msg.paused) });
+      return;
     default:
       return;
   }
+}
+
+/** As on the server, moving on to another stage ends a pause. */
+function resumeOffline() {
+  if (sceneClock.paused) handle({ type: 'paused', paused: false });
 }
 
 function startOfflineRace() {
@@ -650,6 +666,41 @@ el.soundBtn.addEventListener('click', () => {
   refreshSoundButton();
 });
 
+// ---------- Pause ----------
+// Freezes the scene, not the visitor: the camera keeps working. In a live race the
+// host's pause goes through the server and stops everybody's screen.
+const canPause = () => Boolean(state.myId) && (state.offline || state.isHost);
+function togglePause() {
+  if (canPause()) send({ type: 'pause', paused: !sceneClock.paused });
+}
+el.pauseBtn.addEventListener('click', togglePause);
+window.addEventListener('keydown', (e) => {
+  if (e.key.toLowerCase() !== 'p' || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.target.closest?.('input, textarea, select')) return; // typing a name
+  togglePause();
+});
+
+function setPaused(paused, elapsed) {
+  if (paused) sceneClock.pause(); else sceneClock.resume();
+  // Stop on the server's moment, so every screen shows the same one. Never step back
+  // the few ms a message may take: running in reverse would jolt the racers.
+  if (paused && state.raceState === 'racing' && Number.isFinite(elapsed)) {
+    state.raceStartAt = Math.min(state.raceStartAt, sceneClock.now() - elapsed * 1000);
+  }
+  raceAudio.syncPause();
+  refreshPauseUI();
+}
+
+function refreshPauseUI() {
+  const { paused } = sceneClock;
+  el.pauseBtn.classList.toggle('hidden', !canPause());
+  el.pauseBtn.textContent = paused ? '▶️ Resume' : '⏸️ Pause';
+  el.pauseBtn.title = paused ? 'Let time run again (P)' : 'Freeze the scene and look around (P)';
+  el.pauseBtn.classList.toggle('on', paused);
+  el.pausedBadge.textContent = !paused ? '' : canPause() ? '⏸️ Paused' : '⏸️ Paused by the host';
+  el.pausedBadge.classList.toggle('empty', !paused);
+}
+
 function refreshSoundButton() {
   if (!raceAudio.supported) {
     el.soundBtn.textContent = '🔇 Unavailable';
@@ -710,6 +761,7 @@ document.querySelectorAll('#userList').forEach((ul) => {
 camBtns.forEach((b) => b.addEventListener('click', () => setCamMode(b.dataset.cam)));
 
 function refreshSetupUI() {
+  refreshPauseUI(); // the host may have changed
   // Offline races have no host/spectator role to announce.
   el.topbar.classList.toggle('hidden', state.offline);
   el.roleBadge.textContent = state.isHost
@@ -1003,7 +1055,7 @@ function startRace(msg, elapsedOffset = 0) {
   state.winnerId = msg.winnerId ?? null;
   state.congratsShown = false;
   state.leaderId = msg.racers?.[0]?.id ?? null;
-  state.raceStartAt = performance.now() - elapsedOffset * 1000;
+  state.raceStartAt = sceneClock.now() - elapsedOffset * 1000;
   raceAudio.startRace(state.setup.raceType, elapsedOffset);
   for (const r of state.racers) {
     const p0 = Math.min(progressAt(msg.plan[r.id], elapsedOffset), 1);
@@ -1462,6 +1514,7 @@ function updateCamera(dt) {
 
 // ---------- Main loop ----------
 let idleSkip = false;
+let sceneTime = 0; // seconds the scene has lived: stands still during a pause
 const timer = new THREE.Timer();
 timer.connect(document);
 timer.reset();
@@ -1469,8 +1522,8 @@ timer.reset();
 function tick(timestamp) {
   requestAnimationFrame(tick);
   timer.update(timestamp);
-  const dt = timer.getDelta();
-  const now = timer.getElapsed(), began = performance.now();
+  const dt = timer.getDelta(), sceneDt = sceneClock.paused ? 0 : dt; // the camera moves by dt, the scene by sceneDt
+  const now = sceneTime += sceneDt, began = performance.now();
 
   // Watchers: idle sway on a normal day, arms-up cheering once a race is on
   const cheering =
@@ -1479,7 +1532,7 @@ function tick(timestamp) {
 
   // World life: windmill blades, drifting mist and clouds
   const racing = (state.raceState === 'racing' || state.raceState === 'finished') && state.plan;
-  const surfaceTime = racing ? (performance.now() - state.raceStartAt) / 1000 : now;
+  const surfaceTime = racing ? (sceneClock.now() - state.raceStartAt) / 1000 : now;
   if (world.animate) world.animate(surfaceTime, camera);
 
   // Racers
@@ -1550,7 +1603,7 @@ function tick(timestamp) {
     }
     for (let i = 0; i < n; i++) {
       const r = state.racers[i];
-      const step = Math.min(dt, 0.05);
+      const step = Math.min(sceneDt, 0.05);
       // A small field's finishers hold their crossing lane once across the
       // stripe. This opts them out of the generic anti-overlap sidestep so
       // they do not drift into a results queue.
@@ -1612,7 +1665,7 @@ function tick(timestamp) {
 
   raceAudio.update(state.racers);
   updateCamera(dt);
-  crowd.update(now, dt, camera, window.innerWidth, window.innerHeight, racing ? state.leaderIds ?? [] : []);
+  crowd.update(timer.getElapsed(), dt, camera, window.innerWidth, window.innerHeight, racing ? state.leaderIds ?? [] : []);
   // Waiting in the paddock is not worth a hot laptop: draw every other frame
   // until something is actually happening.
   idleSkip = !engine.warming && state.raceState === 'idle' && !dragging && dt < 0.025 && !idleSkip;

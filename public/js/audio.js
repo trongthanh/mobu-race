@@ -1,5 +1,7 @@
 // Race sounds use local copies of free Mixkit sound effects. See
 // public/assets/audio/ATTRIBUTION.md for the asset pages and license.
+import { sceneClock } from './engine/clock.js';
+
 const SOUND_KEY = 'mobu-race:sound-enabled';
 const ASSETS = {
   ambience: '/assets/audio/crowd-ambience.mp3',
@@ -74,6 +76,7 @@ export function createRaceAudio({ ice = false } = {}) {
 
   function syncAmbience() {
     if (!ambience) return;
+    if (sceneClock.paused) { ambience.pause(); return; } // picks up where it left off
     const volume = targetAmbienceVolume();
     ambience.volume = volume;
     if (volume) ambience.play().catch(() => {});
@@ -94,7 +97,7 @@ export function createRaceAudio({ ice = false } = {}) {
   }
 
   function play(name, volume, rate = 1) {
-    if (!enabled || !unlocked || !supported) return;
+    if (!enabled || !unlocked || !supported || sceneClock.paused) return;
     const pool = effectPools[name];
     if (!pool) return;
     const voice = pool.find((candidate) => candidate.paused || candidate.ended)
@@ -149,6 +152,15 @@ export function createRaceAudio({ ice = false } = {}) {
     syncAmbience();
   }
 
+  /** Hold every sound mid-note, or let it ring on. Call after the scene clock stopped or restarted. */
+  function syncPause() {
+    for (const voice of activeEffects) {
+      if (sceneClock.paused) voice.pause();
+      else voice.play().catch(() => activeEffects.delete(voice));
+    }
+    syncAmbience();
+  }
+
   function startRace(nextRaceType, elapsedOffset = 0) {
     setPhase('racing', nextRaceType);
     nextSurfaceAt = 0;
@@ -174,7 +186,7 @@ export function createRaceAudio({ ice = false } = {}) {
 
     const averagePace = moving.reduce((sum, racer) => sum + racer.pace, 0) / moving.length;
     const effort = clamp(averagePace / 7, 0.25, 1.25);
-    const now = performance.now() / 1000;
+    const now = sceneClock.now() / 1000;
     if (now < nextSurfaceAt) return;
 
     const pack = clamp(Math.log2(moving.length + 1) / 3.6, 0.25, 1);
@@ -196,6 +208,7 @@ export function createRaceAudio({ ice = false } = {}) {
     toggle() { return setEnabled(!enabled); },
     setEnabled,
     setPhase,
+    syncPause,
     startRace,
     celebrate,
     update,

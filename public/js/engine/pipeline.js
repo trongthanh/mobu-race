@@ -10,10 +10,11 @@
 import * as THREE from 'three/webgpu';
 import {
   pass, mrt, output, normalView, diffuseColor, velocity, packNormalToRGB, unpackRGBToNormal, sample,
-  vec2, vec3, vec4, float, uv, mix, smoothstep, uniform, rtt, luminance, interleavedGradientNoise, screenCoordinate, screenSize, min, max, clamp, step,
+  vec2, vec3, vec4, float, uv, mix, smoothstep, uniform, rtt, luminance, interleavedGradientNoise, screenCoordinate, screenSize, min, max, clamp, step, time,
 } from 'three/tsl';
 import { taau } from './upscaler.js';
 import { motionBuffers } from './tsl.js';
+import { sceneClock } from './clock.js';
 import { ao as gtao } from 'three/addons/tsl/display/GTAONode.js';
 import { ssgi } from 'three/addons/tsl/display/SSGINode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
@@ -26,6 +27,9 @@ export const QUALITIES = {
   // Tuned for high refresh rates.
   speed: { label: '120 fps', scale: 0.5, maxPixels: 2048 * 1280, shadow: 1024, shadowEvery: 2 },
 };
+
+// Wind, twinkling lights and cloud shadows follow the scene's clock, so a pause stops them too.
+time.onRenderUpdate(() => sceneClock.now() / 1000);
 
 export async function createEngine({ mount = document.body, trackTimestamp = false } = {}) {
   const renderer = new THREE.WebGPURenderer({ antialias: false, powerPreference: 'high-performance', trackTimestamp });

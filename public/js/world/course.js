@@ -5,6 +5,7 @@ import * as THREE from 'three/webgpu';
 import { sin, cos, length, smoothstep, float, step, clamp } from 'three/tsl';
 import { createDaylight, localHour } from '../engine/daylight.js';
 import { lampField } from '../engine/tsl.js';
+import { sceneClock } from '../engine/clock.js';
 import { season } from '../engine/season.js';
 import { instanceProp, createInstancePool } from '../engine/bake.js';
 import { courseUniforms, groundMaterial, lakeBedMaterial, createGrass, createPond, createDust } from './ground.js';
@@ -384,7 +385,7 @@ export function createCourse({ trackScale = 1, raceType = 'mobu', renderer, hour
     setDetail(q) { grass.setDensity({ cinematic: 1, balanced: 0.8, speed: 0.35 }[q] ?? 1); lake.setDetail(q); snowfall?.setDensity({ cinematic: 1, balanced: 0.8, speed: 0.5 }[q] ?? 1); },
     animate(t, camera) {
       dust.update(t); if (camera) grass.follow(camera);
-      const now = performance.now() / 1000, dt = now - lastFrame; lastFrame = now;
+      const now = sceneClock.now() / 1000, dt = now - lastFrame; lastFrame = now;
       snowfall?.update(now, camera);
       if (live.key.lake || winter) {
         waterClock.value = t;

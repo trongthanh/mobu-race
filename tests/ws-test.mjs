@@ -329,8 +329,23 @@ async function main() {
   assert.strictEqual(unnamed.setup.raceType, 'lake');
   console.log('STEP 9: unnamed host picks the course OK');
 
+  // 10. Only the host can pause; everybody is told, newcomers included. Timing: pause-check.mjs.
+  const guest = await connect(port);
+  assert.strictEqual((await waitFor(guest, (m) => m.type === 'welcome', 'welcome guest')).paused, false);
+  send(guest, { type: 'pause', paused: true });
+  send(guest, { type: 'ping' });
+  await waitFor(guest, (m) => m.type === 'pong', 'pong after a refused pause');
+  assert.ok(!guest.messages.some((m) => m.type === 'paused'), 'a guest cannot pause');
+  send(solo, { type: 'pause', paused: true });
+  assert.strictEqual((await waitFor(guest, (m) => m.type === 'paused', 'paused')).paused, true);
+  const late = await connect(port);
+  assert.strictEqual((await waitFor(late, (m) => m.type === 'welcome', 'welcome while paused')).paused, true);
+  send(solo, { type: 'pause', paused: false });
+  assert.strictEqual((await waitFor(late, (m) => m.type === 'paused', 'resumed')).paused, false);
+  console.log('STEP 10: host pause reaches everyone OK');
+
   // cleanup
-  solo.close();
+  for (const ws of [solo, guest, late]) ws.close();
   clearTimeout(GLOBAL_TIMEOUT);
   httpServer.close();
   console.log('PASS');

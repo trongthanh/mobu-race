@@ -19431,12 +19431,13 @@ function getPreviousSkinnedPosition( builder, skinnedMesh, bindMatrixNode, bindM
 
 		if ( uniformBufferSize <= builder.getUniformBufferLimit() ) {
 
-			const previousBoneMatrices = new Float32Array( skeleton.boneMatrices );
-
+			// Mobu Race: three.js r186 bound the array of whichever skeleton this shader was
+			// first built for, so all others sharing it reported wild motion and the temporal
+			// upscaler threw their history away (jagged outlines). Look it up per object.
 			data = {
-				previousBoneMatrices,
+				previousBoneMatrices: null,
 				previousBoneTexture: null,
-				node: buffer( previousBoneMatrices, 'mat4', skeleton.bones.length )
+				node: referenceBuffer( 'skeleton.previousBoneMatrices', 'mat4', skeleton.bones.length )
 			};
 
 		} else {
@@ -19487,11 +19488,15 @@ const skinning = /*@__PURE__*/ Fn( ( [ skinnedMesh ], builder ) => {
 
 		if ( _skeletonsUpdated.get( skeleton ) !== frameId ) {
 
+			if ( _skeletonsUpdated.get( skeleton ) === undefined ) skeleton.update(); // Mobu Race: never seen, so it has not moved
+
 			_skeletonsUpdated.set( skeleton, frameId );
+
+			if ( skeleton.previousBoneMatrices.length === skeleton.boneMatrices.length ) skeleton.previousBoneMatrices.set( skeleton.boneMatrices ); // Mobu Race
 
 			const skeletonData = _previousBoneMatricesData.get( skeleton );
 
-			if ( skeletonData !== undefined ) {
+			if ( skeletonData !== undefined && skeletonData.previousBoneMatrices !== null ) {
 
 				skeletonData.previousBoneMatrices.set( skeleton.boneMatrices );
 
@@ -19564,7 +19569,7 @@ const computeSkinning = /*@__PURE__*/ Fn( ( [ skinnedMesh, toPosition = null ], 
 
 			const state = _previousBoneMatricesData.get( skeleton );
 
-			if ( state !== undefined ) {
+			if ( state !== undefined && state.previousBoneMatrices !== null ) {
 
 				state.previousBoneMatrices.set( skeleton.boneMatrices );
 
@@ -22310,6 +22315,9 @@ class NodeMaterial extends Material {
 		if ( geometry.morphAttributes.position || geometry.morphAttributes.normal || geometry.morphAttributes.color ) {
 
 			morphReference( object );
+
+			// Mobu Race: a morphed vertex is not a moving one. r186 compared it with its unmorphed self.
+			if ( builder.needsPreviousData() ) positionPrevious.assign( positionLocal );
 
 		}
 
